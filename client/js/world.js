@@ -1,6 +1,7 @@
 // 오픈월드: 지형(6km x 6km), 도로, 도시, 숲, 바다, 하늘
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 import { fbm, ridged, smoothstep, lerp, clamp, mulberry32 } from './noise.js';
 import { buildRoadLayout, WORLD_HALF, CIRCUITS } from './tracks.js';
 
@@ -40,6 +41,7 @@ export class World {
     this.colGrid = new Map();
     this.roadGrid = new Map();
     this.time = 0.38; // 하루 중 시간 (0~1)
+    this.windTime = { value: 0 };
     this.nightFactor = 0;
   }
 
@@ -59,6 +61,7 @@ export class World {
     this.buildTrackside();
     progress('숲 심는 중...', 0.72); await tick();
     this.buildTrees();
+    this.buildGrass();
     progress('바다와 하늘...', 0.85); await tick();
     this.buildWater();
     this.buildSky();
@@ -620,6 +623,21 @@ export class World {
     ]);
     const geos = [conifer, broad, palm];
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+    mat.onBeforeCompile = sh => {
+      sh.uniforms.uTime = this.windTime;
+      sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec2 ip = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+        #else
+          vec2 ip = vec2(0.0);
+        #endif
+        float hgt = max(0.0, position.y - 1.2);
+        float gust = 0.55 + 0.45 * sin(uTime * 0.31 + ip.x * 0.004 + ip.y * 0.003);
+        float sway = (sin(uTime * 1.25 + ip.x * 0.07 + ip.y * 0.05) * 0.7 + sin(uTime * 2.9 + ip.x * 0.13) * 0.3) * gust;
+        transformed.x += sway * hgt * hgt * 0.0065;
+        transformed.z += cos(uTime * 1.05 + ip.y * 0.06) * gust * hgt * hgt * 0.0035;
+        transformed += normal * sin(uTime * 8.0 + position.x * 3.1 + position.y * 2.3 + ip.x) * 0.05 * step(2.6, position.y) * gust;`);
+    };
     this.treeGroup = new THREE.Group();
     const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
     buckets.forEach((list, bi) => {
@@ -646,6 +664,72 @@ export class World {
     rocks.forEach(([x, y, z, s], i) => { q.setFromEuler(new THREE.Euler(i, i * 2, i * 3)); mtx.compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(s, s * 0.7, s * 1.2)); rm.setMatrixAt(i, mtx); if (s > 2.5) this.addCollider({ x, z, r: s * 0.8 }); });
     rm.computeBoundingSphere(); rm.castShadow = true;
     this.treeGroup.add(rm);
+  }
+
+  // ---------- 잔디 (GPU 인스턴싱, 플레이어 주변에서 끝없이 반복) ----------
+  buildGrass() {
+    const count = this.quality === 'high' ? 90000 : this.quality === 'medium' ? 45000 : 16000;
+    const RAD = this.quality === 'low' ? 32 : 55;
+    // 높이 + 잔디 밀도 텍스처
+    const M1 = N + 1, data = new Float32Array(M1 * M1 * 2);
+    for (let gz = 0; gz <= N; gz++) for (let gx = 0; gx <= N; gx++) {
+      const k = gz * M1 + gx, h = this.h[k];
+      const x = gx * CELL - WORLD_HALF, z = gz * CELL - WORLD_HALF;
+      let d = 1;
+      if (h < 2.2 || h > 170) d = 0;
+      else if (this.roadD[k] < 1.8) d = 0;
+      else if (Math.hypot(x - CITY.x, z - CITY.z) < 860 || Math.hypot(x + 2200, z - 1700) < 560) d = 0;
+      else if (gx < N && gz < N && (Math.abs(this.h[k + 1] - h) > CELL * 0.55 || Math.abs(this.h[k + M1] - h) > CELL * 0.55)) d = 0;
+      else if (z < -1300) d = 0.4; // 산악: 드문드문
+      data[k * 2] = h; data[k * 2 + 1] = d;
+    }
+    const tex = new THREE.DataTexture(data, M1, M1, THREE.RGFormat, THREE.FloatType);
+    tex.minFilter = tex.magFilter = THREE.NearestFilter; tex.needsUpdate = true;
+    // 풀잎 (2단 굽힘)
+    const base = new THREE.BufferGeometry();
+    base.setAttribute('position', new THREE.Float32BufferAttribute([-0.5, 0, 0, 0.5, 0, 0, -0.32, 0.5, 0, 0.32, 0.5, 0, 0, 1, 0], 3));
+    base.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+    base.setAttribute('color', new THREE.Float32BufferAttribute([0.2, 0.34, 0.07, 0.2, 0.34, 0.07, 0.36, 0.55, 0.12, 0.36, 0.55, 0.12, 0.66, 0.78, 0.3], 3));
+    base.setIndex([0, 1, 2, 1, 3, 2, 2, 3, 4]);
+    const geo = new THREE.InstancedBufferGeometry().copy(base);
+    geo.instanceCount = count;
+    const off = new Float32Array(count * 4), rnd = mulberry32(4242);
+    for (let i = 0; i < count; i++) { off[i * 4] = (rnd() * 2 - 1) * RAD; off[i * 4 + 1] = (rnd() * 2 - 1) * RAD; off[i * 4 + 2] = rnd(); off[i * 4 + 3] = rnd(); }
+    geo.setAttribute('aOff', new THREE.InstancedBufferAttribute(off, 4));
+    const u = this.grassU = { uTime: this.windTime, uCam: { value: new THREE.Vector3() }, uHD: { value: tex }, uRad: { value: RAD }, uN: { value: N }, uHalf: { value: WORLD_HALF }, uCell: { value: CELL } };
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    mat.onBeforeCompile = sh => {
+      Object.assign(sh.uniforms, u);
+      sh.vertexShader = `uniform float uTime; uniform vec3 uCam; uniform sampler2D uHD; uniform float uRad, uN, uHalf, uCell;
+        attribute vec4 aOff; varying float vFade;
+        vec2 hd(vec2 w) {
+          vec2 f = clamp((w + uHalf) / uCell, vec2(0.0), vec2(uN - 0.001)); ivec2 i = ivec2(floor(f)); vec2 t = fract(f);
+          vec2 a = texelFetch(uHD, i, 0).rg, b = texelFetch(uHD, i + ivec2(1, 0), 0).rg, c = texelFetch(uHD, i + ivec2(0, 1), 0).rg, d = texelFetch(uHD, i + ivec2(1, 1), 0).rg;
+          return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+        }
+        ` + sh.vertexShader
+        .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
+        .replace('#include <begin_vertex>', `
+          vec2 cam = uCam.xz;
+          vec2 wp = cam + mod(aOff.xy - cam + uRad, 2.0 * uRad) - uRad;
+          vec2 h = hd(wp);
+          float patchN = 0.55 + 0.45 * sin(wp.x * 0.045 + sin(wp.y * 0.03) * 2.0) * sin(wp.y * 0.05 + 1.3);
+          float dist = length(wp - cam);
+          float keep = step(aOff.z, h.y * patchN) * (1.0 - smoothstep(uRad * 0.65, uRad, dist));
+          float ht = (0.28 + 0.42 * aOff.w) * keep;
+          float ang = aOff.w * 37.0;
+          vec2 dir = vec2(cos(ang), sin(ang));
+          float gust = 0.6 + 0.4 * sin(uTime * 0.4 + wp.x * 0.01);
+          float bend = (sin(uTime * 2.2 + wp.x * 0.21 + wp.y * 0.17) * 0.6 + sin(uTime * 4.7 + wp.y * 0.5) * 0.15) * gust;
+          float py = position.y * position.y;
+          vec3 transformed = vec3(wp.x + dir.x * position.x * 0.13 * keep + bend * py * ht * 0.45,
+                                  h.x + position.y * ht - 0.03,
+                                  wp.y + dir.y * position.x * 0.13 * keep + bend * py * ht * 0.2);
+          vFade = keep;`);
+      sh.fragmentShader = 'varying float vFade;\n' + sh.fragmentShader.replace('#include <normal_fragment_begin>', 'float faceDirection = 1.0; vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal;').replace('#include <dithering_fragment>', '#include <dithering_fragment>\n if (vFade < 0.01) discard;');
+    };
+    const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false; mesh.receiveShadow = this.quality === 'high';
+    this.grass = mesh; this.scene.add(mesh);
   }
 
   // ---------- 물 ----------
@@ -682,6 +766,20 @@ export class World {
     // 구름
     const cloud = new THREE.Mesh(new THREE.PlaneGeometry(16000, 16000), new THREE.MeshBasicMaterial({ map: makeCloudTexture(), transparent: true, depthWrite: false, fog: false, opacity: 0.85 }));
     cloud.rotation.x = Math.PI / 2; cloud.position.y = 1100; this.cloud = cloud; this.scene.add(cloud);
+    if (this.quality !== 'low') {
+      const glow = (size, stops) => { const c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d'); const gr = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2); stops.forEach(([o, col]) => gr.addColorStop(o, col)); g.fillStyle = gr; g.fillRect(0, 0, size, size); const t = new THREE.CanvasTexture(c); return t; };
+      const t0 = glow(256, [[0, 'rgba(255,255,240,1)'], [0.12, 'rgba(255,240,200,0.8)'], [0.4, 'rgba(255,200,120,0.12)'], [1, 'rgba(255,180,100,0)']]);
+      const t1 = glow(64, [[0, 'rgba(255,255,255,0.0)'], [0.6, 'rgba(180,220,255,0.18)'], [0.8, 'rgba(255,220,180,0.25)'], [1, 'rgba(255,200,150,0)']]);
+      const t2 = glow(64, [[0, 'rgba(255,230,190,0.35)'], [1, 'rgba(255,200,150,0)']]);
+      this.flareLight = new THREE.PointLight(0xffffff, 0, 1);
+      const lf = new Lensflare();
+      lf.addElement(new LensflareElement(t0, 420, 0, new THREE.Color(1, 0.95, 0.85)));
+      lf.addElement(new LensflareElement(t1, 90, 0.35));
+      lf.addElement(new LensflareElement(t2, 50, 0.55));
+      lf.addElement(new LensflareElement(t1, 160, 0.8));
+      lf.addElement(new LensflareElement(t2, 70, 1.0));
+      this.flareLight.add(lf); this.lensflare = lf; this.scene.add(this.flareLight);
+    }
     this.setTimeOfDay(this.time);
   }
 
@@ -728,6 +826,15 @@ export class World {
     const wx = Math.round(focus.x / 45) * 45, wz = Math.round(focus.z / 45) * 45;
     this.water.position.x = wx; this.water.position.z = wz;
     this.water.material.normalMap.offset.set(wx / 45 + this.waveT, -wz / 45 + this.waveT * 0.7);
+    this.windTime.value += dt;
+    if (this.grassU) this.grassU.uCam.value.copy(focus);
+    // 구름이 천천히 흘러감
+    this.cloudT = (this.cloudT || 0) + dt;
+    this.cloud.position.x = Math.sin(this.cloudT * 0.0012) * 1800; this.cloud.position.z = Math.cos(this.cloudT * 0.0009) * 900;
+    if (this.flareLight) {
+      this.flareLight.position.set(focus.x + d.x * 6000, focus.y + d.y * 6000, focus.z + d.z * 6000);
+      this.lensflare.visible = d.y > 0.02;
+    }
 
   }
 

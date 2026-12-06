@@ -172,12 +172,12 @@ export class Events {
     const g = this.g, r = m.data.road, c = m.data.circuit, n = r.pts.length;
     const player = g.player;
     const st = player.veh.stats;
-    const diff = this.difficulty;
+    const diff = opts.diff ?? this.difficulty;
     const baseSkill = [0.86, 0.92, 0.965, 0.995][diff];
     const rival = opts.rival || null;
     // AI 차량: 같은 클래스 근처 PI
     const pool = CARS.filter(x => Math.abs(carStats(x.id).pi - st.pi) < 45);
-    const pool2 = pool.length >= 7 ? pool : CARS.slice().sort((a, b) => Math.abs(carStats(a.id).pi - st.pi) - Math.abs(carStats(b.id).pi - st.pi)).slice(0, 12);
+    const pool2 = opts.aiCars ? opts.aiCars.map(id => CAR_BY_ID[id]).filter(Boolean) : pool.length >= 7 ? pool : CARS.slice().sort((a, b) => Math.abs(carStats(a.id).pi - st.pi) - Math.abs(carStats(b.id).pi - st.pi)).slice(0, 12);
     const count = solo ? 0 : 7;
     const gridSlots = [];
     for (let i = 0; i < count + 1; i++) {
@@ -187,14 +187,14 @@ export class Events {
       const nx = p.dz, nz = -p.dx; const lat = col * r.width * 0.22;
       gridSlots.push({ x: p.x + nx * lat, z: p.z + nz * lat, yaw: Math.atan2(p.dx, p.dz), idx: (idx + n) % n });
     }
-    const playerSlot = solo ? 0 : (rival ? 1 : 3 + Math.floor(Math.random() * 3));
+    const playerSlot = solo ? 0 : opts.slot ?? (rival ? 1 : 3 + Math.floor(Math.random() * 3));
     this.clearAI();
     const names = AI_NAMES.slice().sort(() => Math.random() - 0.5);
     let si = 0;
     for (let i = 0; i < count + 1; i++) {
       if (i === playerSlot) continue;
       const isRival = rival && i === 0;
-      const car = isRival ? CAR_BY_ID[rival.carId] : pool2[Math.floor(Math.random() * pool2.length)];
+      const car = isRival ? CAR_BY_ID[rival.carId] : opts.aiCars ? pool2[si % pool2.length] : pool2[Math.floor(Math.random() * pool2.length)];
       const up = defaultUpgrades();
       if (isRival) for (const k in up) up[k] = rival.skill >= 1 ? 2 : 1;
       const paint = defaultPaint(car);
@@ -218,10 +218,10 @@ export class Events {
     const ps = gridSlots[playerSlot];
     player.veh.place(ps.x, ps.z, ps.yaw);
     player.veh.wear = 0; player.veh.wearOn = true;
-    const laps = solo ? 3 : c.laps;
+    const laps = opts.laps || (solo ? 3 : c.laps);
     const race = {
       kind: solo ? 'timeattack' : 'race', marker: m, road: r, circuit: c, laps, t: -7, started: false, idx: ps.idx,
-      lap: 0, lapStart: 0, best: null, lapTimes: [], finished: null, results: [], prog: 0, rival, diff,
+      lap: 0, lapStart: 0, best: null, lapTimes: [], finished: null, results: [], prog: 0, rival, diff, prologue: !!opts.prologue,
       penalty: 0, warnings: 0, offT: 0, wrongT: 0, sector: 0, sectorStart: 0, sectorBest: [null, null, null], sectorTimes: [],
       lightsOut: -(0.3 + Math.random() * 1.2), gridPos: new THREE.Vector3(ps.x, 0, ps.z), gridYaw: ps.yaw,
       update: dt => this.updateRace(dt), passedHalf: false,
@@ -231,7 +231,7 @@ export class Events {
     g.ui.closeMenu();
     g.ui.startLights(0);
     this.checkpointMesh(r);
-    g.ui.popup(c.name, rival ? '라이벌 레이스 · 레온 크로스' : solo ? '타임어택' : `${['쉬움', '보통', '어려움', '프로'][diff]} 난이도 · ${laps}랩 · ${count + 1}대`, rival ? '#ff4d4d' : '#ffb300');
+    if (!opts.prologue) g.ui.popup(c.name, rival ? '라이벌 레이스 · 레온 크로스' : solo ? '타임어택' : `${['쉬움', '보통', '어려움', '프로'][diff]} 난이도 · ${laps}랩 · ${count + 1}대`, rival ? '#ff4d4d' : '#ffb300');
   }
 
   checkpointMesh(r) {
@@ -371,6 +371,7 @@ export class Events {
     const pos = results.findIndex(x => x.me) + 1;
     const rivalPos = results.findIndex(x => x.rival) + 1;
     const rivalBeaten = R.rival ? pos < rivalPos : false;
+    if (R.prologue) { g.emit('prologueFinish', { pos }); this.endEvent(false); return; }
     const st = g.player.veh.stats;
     const diffMult = [0.8, 1, 1.35, 1.7][R.diff] * (R.rival ? 1.5 : 1);
     const base = (12000 + st.pi * 50 + R.road.len * R.laps * 1.2) * diffMult;

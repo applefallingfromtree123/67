@@ -4,6 +4,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { CAR_BY_ID } from '/shared/cars.js';
 import * as E from '/shared/economy.js';
 import { World } from './world.js';
@@ -106,6 +107,23 @@ class Game {
     this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.22, 0.35, 0.95);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
+    // 컬러 그레이딩 + 비네팅 (시네마틱 룩)
+    this.grade = new ShaderPass({
+      uniforms: { tDiffuse: { value: null }, uVig: { value: 0.32 }, uSat: { value: 1.12 }, uCon: { value: 1.06 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `uniform sampler2D tDiffuse; uniform float uVig, uSat, uCon; varying vec2 vUv;
+        void main(){
+          vec4 c = texture2D(tDiffuse, vUv);
+          float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+          c.rgb = mix(vec3(l), c.rgb, uSat);
+          c.rgb = (c.rgb - 0.5) * uCon + 0.5;
+          c.rgb *= vec3(1.02, 1.0, 0.98);
+          vec2 d = vUv - 0.5; c.rgb *= 1.0 - uVig * smoothstep(0.25, 0.85, dot(d, d) * 2.2);
+          gl_FragColor = vec4(clamp(c.rgb, 0.0, 1.0), c.a);
+        }`,
+    });
+    this.composer.addPass(this.grade);
+    this.grade.enabled = this.quality !== 'low';
     this.bloom.enabled = this.quality === 'high';
     this.resize();
     this.ui = new UI(this);
@@ -135,6 +153,10 @@ class Game {
     this.setupNet();
     this.ui.setOnline(online);
     this.makePlayer();
+    if (isTouch) document.body.classList.add('show-touch');
+    this.input.bindTouch(document.body);
+    this.story = new Story(this);
+    if (!this.net.profile.cars.length && !localStorage.getItem('rw_prologue')) await this.prologue();
     if (!this.net.profile.cars.length) {
       $('#hud').classList.add('hidden');
       this.menuCam = true;
@@ -144,14 +166,54 @@ class Game {
       this.ui.popup('Racing World 에 오신 것을 환영합니다!', '이벤트 마커(빛기둥)로 가서 레이스를 시작하세요. 목표: 골드 등급!', '#ffd23f');
     }
     $('#hud').classList.remove('hidden');
-    if (isTouch) document.body.classList.add('show-touch');
-    this.input.bindTouch(document.body);
     this.ui.updateProfileChip();
     this.net.on('profileChanged', () => this.ui.updateProfileChip());
-    this.story = new Story(this);
-    this.last = performance.now();
-    this.loop();
+    this.startLoop();
     setTimeout(() => this.story.begin(), 800);
+  }
+
+  startLoop() { if (this.looping) return; this.looping = true; this.last = performance.now(); this.loop(); }
+
+  // ---------- 프롤로그: 페스티벌 차량(하이퍼카)으로 오프닝 레이스 ----------
+  async prologue() {
+    const P = this.player, keep = P.oc, prevTime = this.world.time;
+    const carId = CAR_BY_ID.lamborghini_revuelto_2024 ? 'lamborghini_revuelto_2024' : E.STARTER_CARS[0];
+    const oc = E.makeOwnedCar(carId);
+    oc.paint = { ...E.defaultPaint(CAR_BY_ID[carId]), body: '#f2b300', rim: '#141414', caliper: '#f2b300', metallic: 0.75, rough: 0.16, stripe: 'none', number: 0 };
+    P.oc = oc; P.car = CAR_BY_ID[carId]; P.veh.setCar(carId, oc.up, oc.tune); this.buildPlayerModel();
+    this.world.setTimeOfDay(0.69); // 골든아워
+    $('#hud').classList.remove('hidden');
+    this.ui.updateProfileChip();
+    this.startLoop();
+    const aiCars = ['ferrari_sf90_stradale_2020', 'mclaren_720s_2017', 'lamborghini_huracan_sto_2021', 'bugatti_chiron_super_sport_2022', 'koenigsegg_jesko_absolut_2022', 'porsche_918_spyder_2015', 'ford_gt_2017', 'mclaren_senna_2018', 'pagani_huayra_bc_2017']
+      .filter(id => CAR_BY_ID[id]);
+    const m = this.events.markers.find(x => x.kind === 'race' && x.data.circuit.id === 'coast');
+    this.camMode = 'chase';
+    this.events.start(m, { prologue: true, laps: 1, diff: 0, slot: 4, aiCars });
+    const skip = document.createElement('button'); skip.id = 'skip-prologue'; skip.textContent = '프롤로그 건너뛰기 ▶▶';
+    document.body.appendChild(skip);
+    await this.story.dialog([
+      ['seoyun', '레이싱 월드 페스티벌 개막식에 오신 걸 환영해요! 저는 페스티벌 디렉터 한서윤이에요.'],
+      ['seoyun', '오프닝 레이스의 주인공은 바로 당신이에요. 페스티벌이 준비한 람보르기니 레부엘토, 1001마력이에요!'],
+      ['seoyun', '코스탈 하이웨이 한 바퀴! 노을 지는 해안선을 따라 최고의 하이퍼카들과 달려 보세요.'],
+      ['marco', '출발 신호 다섯 개가 모두 꺼지면 출발이야. 그 전에 출발하면 안 돼!'],
+    ], '프롤로그 · 페스티벌 개막');
+    const res = await new Promise(done => {
+      this.on('prologueFinish', e => done(e));
+      skip.onclick = () => { if (this.events.active) this.events.endEvent(false); done(null); };
+    });
+    skip.remove();
+    await new Promise(r => setTimeout(r, 1200));
+    await this.story.dialog(res ? [
+      ['seoyun', res.pos === 1 ? '우승이에요! 관중들이 열광하고 있어요! 정말 화려한 데뷔네요!' : `${res.pos}위! 첫 레이스치고 대단해요. 관중들의 함성 들리죠?`],
+      ['seoyun', '하지만 아쉽게도 그 레부엘토는 페스티벌 소유예요. 반납해 주셔야 해요.'],
+      ['seoyun', '이제 당신만의 첫 차를 골라요. 실력을 쌓으면 언젠가 이런 하이퍼카를 직접 갖게 될 거예요!'],
+    ] : [['seoyun', '좋아요, 바로 시작해요! 당신만의 첫 차를 골라 주세요.']], '프롤로그');
+    localStorage.setItem('rw_prologue', '1');
+    this.world.setTimeOfDay(prevTime);
+    P.oc = keep; P.car = CAR_BY_ID[keep.carId]; P.veh.setCar(keep.carId, keep.up, keep.tune); this.buildPlayerModel();
+    const sp = this.world.roads.find(r => r.id === 'city').pts[30];
+    P.veh.place(sp.x, sp.z, Math.atan2(sp.dx, sp.dz));
   }
 
   titleLoop() {
