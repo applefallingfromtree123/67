@@ -60,7 +60,7 @@ function loft(slices, ringN, sectionFn, groupFn) {
   const groups = [[], []];
   for (let i = 0; i < slices.length - 1; i++) for (let j = 0; j < ringN; j++) {
     const a = i * (ringN + 1) + j, b = a + 1, c = a + ringN + 1, d = c + 1;
-    const g = groupFn ? groupFn((j + 0.5) / ringN * Math.PI * 2) : 0;
+    const g = groupFn ? groupFn((j + 0.5) / ringN * Math.PI * 2, slices[i], slices[i + 1]) : 0;
     groups[g].push(a, c, b, b, c, d);
   }
   // 끝 캡
@@ -190,12 +190,17 @@ export function createCarModel(car, paint, opts = {}) {
     const base = bodyTop(t) - 0.05;
     cs.push({ t, z: (t - 0.5) * L, y0: base, y1: top, w: interp(keys, t, 2) * hw });
   }
+  const cabTop = Math.max(...cs.map(c => c.y1));
   const cabGeo = loft(cs, 24, (s, a) => {
     // 아래는 평평, 위는 둥글게
     const sn = Math.sin(a);
     const [x, y] = superPt(s.w, s.y0, s.y1 - s.y0, a, 3.5, 0.12);
     return [x, sn < 0 ? s.y0 : y];
-  }, a => { const s = Math.sin(a); return s > 0.86 ? 0 : 1; });
+  }, (a, s0, s1) => {
+    // 지붕(평평한 최상단 구간)만 차체색, 앞/뒤 유리 경사면은 유리
+    const flat = Math.min(s0.y1, s1.y1) >= cabTop - 0.06 && Math.abs(s0.y1 - s1.y1) < 0.04;
+    return Math.sin(a) > 0.8 && flat ? 0 : 1;
+  });
   const glassMat = M.glass.clone();
   const cabin = new THREE.Mesh(cabGeo, [paintMat, glassMat]);
   cabin.castShadow = true;
@@ -246,7 +251,7 @@ export function createCarModel(car, paint, opts = {}) {
   // 사이드 미러
   const mirrorT = ck[ck.length - 1][0] - 0.04;
   for (const s of [-1, 1]) {
-    const mr = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.09, 0.12), paintMat);
+    const mr = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.1), M.trim);
     mr.position.set(s * (hw * interp(BODY[body], mirrorT, 3) + 0.06), bodyTop(mirrorT) + 0.08, (mirrorT - 0.5) * L); group.add(mr);
   }
   // 트럭 적재함
