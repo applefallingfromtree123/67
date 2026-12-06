@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Racing World">
+<meta name="theme-color" content="#0b0d12">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon.svg">
+<title>Racing World</title>
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">
+{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
+</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="loading" class="screen">
+  <div class="logo">RACING<span>WORLD</span></div>
+  <div id="load-bar"><i></i></div>
+  <div id="load-text">게임 데이터를 불러오는 중...</div>
+</div>
+
+<div id="title" class="screen hidden">
+  <div class="logo">RACING<span>WORLD</span></div>
+  <p class="tag">261대의 실제 브랜드 차량 · 6km 오픈월드 · 서킷 10개 · 온라인 경매장</p>
+  <div class="form">
+    <input id="name" maxlength="16" placeholder="드라이버 이름">
+    <select id="quality"><option value="low">그래픽: 낮음</option><option value="medium">그래픽: 중간</option><option value="high">그래픽: 높음 (AAA)</option></select>
+    <button id="start" class="pri big">▶ 게임 시작</button>
+  </div>
+  <p class="hint">아이패드: 사파리에서 공유 → '홈 화면에 추가' 하면 전체화면 앱처럼 플레이할 수 있어요</p>
+</div>
+
+<div id="starter" class="screen dim hidden">
+  <h1>첫 번째 차량을 선택하세요</h1>
+  <p>스타터 차량은 무료입니다. 레이스로 크레딧을 모아 더 많은 차를 구매하세요!</p>
+  <div class="cards"></div>
+</div>
+
+<div id="hud" class="hidden">
+  <div id="profile-chip">
+    <div id="pc-badge" class="badge"></div>
+    <div>
+      <div><b id="pc-name"></b> <span id="pc-level"></span> <span id="pc-tier" class="tierlbl"></span> <span id="net-status"></span></div>
+      <div class="xpbar"><i id="pc-xp"></i></div>
+      <div><span id="pc-cr"></span> <span id="pc-spin"></span></div>
+    </div>
+  </div>
+  <canvas id="minimap" width="220" height="220"></canvas>
+  <div id="topbtns">
+    <button data-ev="menu">☰ 메뉴</button><button data-ev="map">🗺 지도</button><button data-ev="camera">🎥 <span id="cam-name"></span></button><button data-ev="reset">↺ 리셋</button><button data-ev="chat">💬</button>
+  </div>
+  <canvas id="speedo" width="240" height="240"></canvas>
+  <div id="popups"></div>
+  <div id="skill" class="hidden"></div>
+  <div id="racehud" class="hidden"></div>
+  <div id="eventhud" class="hidden"></div>
+  <div id="countdown" class="hidden"></div>
+  <div id="prompt" class="hidden"><div id="prompt-text"></div><button id="prompt-btn" class="pri">이벤트 시작 (F)</button></div>
+  <div id="chat" class="collapsed">
+    <div id="chat-head"><button id="chat-toggle">💬 채팅</button></div>
+    <div id="chat-log"></div>
+    <div id="chat-row"><input id="chat-input" maxlength="160" placeholder="메시지 입력..."><button id="chat-send">전송</button></div>
+  </div>
+  <!-- 터치 컨트롤 -->
+  <div id="touch">
+    <div id="tc-steer"><div id="tc-knob"></div><span>◀ 슬라이드로 조향 ▶</span></div>
+    <div id="tc-btnsteer"><button id="tc-left">◀</button><button id="tc-right">▶</button></div>
+    <button id="tc-brake">브레이크<br><small>후진</small></button>
+    <button id="tc-gas">가속</button>
+    <button id="tc-hb">핸드<br>브레이크</button>
+    <div id="tc-shift"><button data-ev="shiftUp">+</button><button data-ev="shiftDown">−</button></div>
+  </div>
+</div>
+
+<div id="menu" class="hidden">
+  <div id="menu-tabs"></div>
+  <div id="menu-body"></div>
+</div>
+
+<div id="map" class="hidden">
+  <div class="map-wrap"><canvas id="mapcanvas" width="900" height="900"></canvas><div class="map-side"><h2>지도</h2><p>지도를 탭하면 해당 위치로 빠른 이동</p><div id="map-list"></div><button id="map-close" class="pri">닫기</button></div></div>
+</div>
+
+<div id="results" class="screen dim hidden"><div class="panel"><div id="results-body"></div><button id="results-ok" class="pri big">계속</button></div></div>
+<div id="promo" class="hidden"></div>
+
+<script type="module" src="/js/main.js"></script>
+</body>
+</html>
