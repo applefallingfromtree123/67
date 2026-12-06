@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { CARS, CAR_BY_ID } from '/shared/cars.js';
 import { carStats, defaultUpgrades, defaultTune, defaultPaint, classColor } from '/shared/economy.js';
 import { CIRCUITS, DRIFT_ZONES } from './tracks.js';
-import { Vehicle } from './physics.js';
+import { Vehicle, collideVehicles } from './physics.js';
 import { createCarModel } from './carModel.js';
 
 const AI_NAMES = ['Kai', 'Mina', 'Leo', 'Yuna', 'Diego', 'Sora', 'Hana', 'Max', 'Rin', 'Theo', 'Ava', 'Jin', 'Nico', 'Lena', 'Ravi', 'Ivy'];
@@ -112,7 +112,8 @@ export class Events {
           const stars = kmh >= 300 ? 3 : kmh >= 220 ? 2 : kmh >= 150 ? 1 : 0;
           this.g.ui.popup(`📸 ${m.title}`, `${kmh} km/h ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}${kmh > prev ? '  신기록!' : ''}`, '#2ee68a');
           if (kmh > prev) { this.speedBest[m.title] = kmh; localStorage.setItem('rw_traps', JSON.stringify(this.speedBest)); }
-          this.g.reward({ type: 'skill', xp: 50 + stars * 150, credits: stars * 800, speed: kmh }, false);
+          this.g.reward({ type: 'skill', xp: 150 + stars * 400, credits: 1000 + stars * 4000, speed: kmh }, false);
+          this.g.emit('trap', { kmh });
           this.g.audio.chime();
         }
       } else if (d2 > 40 * 40) m.cool = false;
@@ -139,7 +140,8 @@ export class Events {
         else {
           this.g.ui.popup(`🌀 ${z.marker.title}`, `${score.toLocaleString()} 점 ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}${score > prev ? '  신기록!' : ''}`, '#ff3df2');
           if (score > prev) { this.driftBest[z.marker.title] = score; localStorage.setItem('rw_driftzones', JSON.stringify(this.driftBest)); }
-          this.g.reward({ type: 'drift', xp: 100 + stars * 400, credits: stars * 2000 + Math.min(10000, score / 10), drift: score }, true);
+          this.g.reward({ type: 'drift', xp: 300 + stars * 1000, credits: 2000 + stars * 8000 + Math.min(40000, score / 3), drift: score }, true);
+          this.g.emit('drift', { score });
         }
         this.active = null; this.g.ui.setEventHud('');
       }
@@ -158,68 +160,81 @@ export class Events {
     }
   }
 
-  start(m) {
-    if (m.kind === 'race') this.startRace(m, false);
-    if (m.kind === 'timeattack') this.startRace(m, true);
+  start(m, opts = {}) {
+    if (m.kind === 'race') this.startRace(m, false, opts);
+    if (m.kind === 'timeattack') this.startRace(m, true, opts);
   }
 
+  get difficulty() { return Math.max(0, Math.min(3, +(localStorage.getItem('rw_diff') ?? 1))); }
+
   // ---------------- 레이스 ----------------
-  startRace(m, solo) {
+  startRace(m, solo, opts = {}) {
     const g = this.g, r = m.data.road, c = m.data.circuit, n = r.pts.length;
     const player = g.player;
     const st = player.veh.stats;
+    const diff = this.difficulty;
+    const baseSkill = [0.86, 0.92, 0.965, 0.995][diff];
+    const rival = opts.rival || null;
     // AI 차량: 같은 클래스 근처 PI
     const pool = CARS.filter(x => Math.abs(carStats(x.id).pi - st.pi) < 45);
     const pool2 = pool.length >= 7 ? pool : CARS.slice().sort((a, b) => Math.abs(carStats(a.id).pi - st.pi) - Math.abs(carStats(b.id).pi - st.pi)).slice(0, 12);
     const count = solo ? 0 : 7;
     const gridSlots = [];
     for (let i = 0; i < count + 1; i++) {
-      const row = Math.floor(i / 2), col = i % 2 ? 1 : -1;
-      const idx = (n - 3 - row * 3) % n; // 4m 간격 샘플 → 12m
+      const row = i, col = i % 2 ? 1 : -1; // 지그재그 그리드 (실제 F1 방식, 8m 간격)
+      const idx = (n - 2 - row * 2) % n;
       const p = r.pts[(idx + n) % n];
       const nx = p.dz, nz = -p.dx; const lat = col * r.width * 0.22;
-      gridSlots.push({ x: p.x + nx * lat, z: p.z + nz * lat, yaw: Math.atan2(p.dx, p.dz) });
+      gridSlots.push({ x: p.x + nx * lat, z: p.z + nz * lat, yaw: Math.atan2(p.dx, p.dz), idx: (idx + n) % n });
     }
-    const playerSlot = solo ? 0 : 5;
+    const playerSlot = solo ? 0 : (rival ? 1 : 3 + Math.floor(Math.random() * 3));
     this.clearAI();
     const names = AI_NAMES.slice().sort(() => Math.random() - 0.5);
     let si = 0;
     for (let i = 0; i < count + 1; i++) {
       if (i === playerSlot) continue;
-      const car = pool2[Math.floor(Math.random() * pool2.length)];
+      const isRival = rival && i === 0;
+      const car = isRival ? CAR_BY_ID[rival.carId] : pool2[Math.floor(Math.random() * pool2.length)];
       const up = defaultUpgrades();
-      const paint = defaultPaint(car); paint.body = '#' + new THREE.Color().setHSL(Math.random(), 0.7, 0.45).getHexString(); paint.number = 2 + si;
-      if (Math.random() < 0.4) { paint.stripe = ['center', 'twin', 'livery', 'side'][si % 4]; }
+      if (isRival) for (const k in up) up[k] = rival.skill >= 1 ? 2 : 1;
+      const paint = defaultPaint(car);
+      if (isRival) { paint.body = '#b0000f'; paint.stripe = 'livery'; paint.stripeColor = '#111111'; paint.number = 1; paint.rim = '#1a1a1a'; paint.rough = 0.12; }
+      else {
+        paint.body = '#' + new THREE.Color().setHSL(Math.random(), 0.7, 0.45).getHexString(); paint.number = 2 + si;
+        if (Math.random() < 0.5) { paint.stripe = ['center', 'twin', 'livery', 'side'][si % 4]; }
+      }
       const veh = new Vehicle(this.world, car.id, up, defaultTune());
-      veh.assist = { tcs: true, stm: true, abs: true };
+      veh.assist = { tcs: true, stm: true, abs: true }; veh.wearOn = true;
       const model = createCarModel(car, paint);
       model.group.traverse(o => { if (o.isMesh) o.castShadow = g.quality === 'high'; });
       this.scene.add(model.group);
       const s = gridSlots[i]; veh.place(s.x, s.z, s.yaw);
       const voice = g.audio.createEngine(car, false);
-      this.ai.push({ veh, model, car, name: names[si % names.length], voice, idx: (n - 3 - Math.floor(i / 2) * 3 + n) % n, lap: 0, lane: (i % 2 ? 1 : -1) * (0.15 + Math.random() * 0.2), skill: 0.9 + Math.random() * 0.08, finished: null, prog: 0 });
+      const skill = isRival ? rival.skill : baseSkill + (Math.random() - 0.5) * 0.05;
+      this.ai.push({ veh, model, car, name: isRival ? '레온 크로스' : names[si % names.length], rival: isRival, voice, idx: s.idx, lap: 0,
+        lane: (i % 2 ? 1 : -1) * 0.25, laneT: 0, skill, finished: null, prog: 0, dist: 0, mistakeT: 0 });
       si++;
     }
     const ps = gridSlots[playerSlot];
     player.veh.place(ps.x, ps.z, ps.yaw);
+    player.veh.wear = 0; player.veh.wearOn = true;
     const laps = solo ? 3 : c.laps;
     const race = {
-      kind: solo ? 'timeattack' : 'race', marker: m, road: r, circuit: c, laps, t: -4, started: false, idx: (n - 3 - Math.floor(playerSlot / 2) * 3 + n) % n,
-      lap: 0, lapStart: 0, best: null, lapTimes: [], finished: null, results: [], prog: 0,
+      kind: solo ? 'timeattack' : 'race', marker: m, road: r, circuit: c, laps, t: -7, started: false, idx: ps.idx,
+      lap: 0, lapStart: 0, best: null, lapTimes: [], finished: null, results: [], prog: 0, rival, diff,
+      penalty: 0, warnings: 0, offT: 0, wrongT: 0, sector: 0, sectorStart: 0, sectorBest: [null, null, null], sectorTimes: [],
+      lightsOut: -(0.3 + Math.random() * 1.2), gridPos: new THREE.Vector3(ps.x, 0, ps.z), gridYaw: ps.yaw,
       update: dt => this.updateRace(dt), passedHalf: false,
     };
-    // 시작 그리드는 출발선 뒤 → 랩 카운트 보정 (첫 통과 시 lap 1 시작)
-    race.lap = 0; for (const a of this.ai) a.lap = 0;
     this.active = race;
-    g.input.enabled = false;
+    g.input.enabled = true; // 출발 전 RPM 올리기 가능 (차는 브레이크로 고정)
     g.ui.closeMenu();
-    g.ui.showCountdown();
-    g.camMode = g.camMode === 'cockpit' ? 'cockpit' : 'chase';
+    g.ui.startLights(0);
     this.checkpointMesh(r);
+    g.ui.popup(c.name, rival ? '라이벌 레이스 · 레온 크로스' : solo ? '타임어택' : `${['쉬움', '보통', '어려움', '프로'][diff]} 난이도 · ${laps}랩 · ${count + 1}대`, rival ? '#ff4d4d' : '#ffb300');
   }
 
   checkpointMesh(r) {
-    // 출발/결승선 강조 라인
     if (this.finishLine) this.scene.remove(this.finishLine);
     const p = r.pts[0];
     const geo = new THREE.PlaneGeometry(r.width, 2.5); geo.rotateX(-Math.PI / 2);
@@ -229,79 +244,152 @@ export class Events {
     this.scene.add(mesh); this.finishLine = mesh;
   }
 
+  // 출발 신호등: -6~-2초 동안 빨간불 5개 점등 → 무작위 대기 후 소등 = 출발
+  updateStart(R, dt) {
+    const g = this.g, v = g.player.veh;
+    const lit = Math.max(0, Math.min(5, Math.floor(R.t + 7)));
+    if (lit !== R.lit) { R.lit = lit; if (lit > 0) g.audio.beep(520, 0.12, 0.2); }
+    g.ui.startLights(lit);
+    // 출발 전에는 차를 그리드에 고정 (엔진 회전수는 올릴 수 있음)
+    v.vx = 0; v.vy = 0; v.r = 0; v.pos.x = R.gridPos.x; v.pos.z = R.gridPos.z; v.yaw = R.gridYaw;
+    if (R.t >= R.lightsOut) {
+      R.started = true; R.t = 0; R.lapStart = 0; R.sectorStart = 0;
+      g.ui.startLights(-1); g.ui.countdown('GO!'); g.audio.beep(1200, 0.4, 0.3);
+      // 출발 반응: 스로틀이 적당하면 좋은 스타트
+      if (v.throttle > 0.4 && v.throttle < 0.95) { v.vx = 3; g.ui.popup('완벽한 스타트!', '', '#2ee68a'); }
+    }
+    for (const a of this.ai) { a.veh.vx = a.veh.vy = 0; this.driveAI(a, dt, true); }
+  }
+
   updateRace(dt) {
     const g = this.g, R = this.active, r = R.road, n = r.pts.length, v = g.player.veh;
     R.t += dt;
-    if (!R.started) {
-      v.vx = v.vy = v.r = 0;
-      const cd = Math.ceil(-R.t);
-      if (cd !== R.lastCd) { R.lastCd = cd; if (cd > 0 && cd <= 3) { g.ui.countdown(String(cd)); g.audio.beep(600, 0.18, 0.25); } }
-      if (R.t >= 0) { R.started = true; g.input.enabled = true; g.ui.countdown('GO!'); g.audio.beep(1200, 0.4, 0.3); R.t = 0; R.lapStart = 0; }
-      for (const a of this.ai) { a.veh.vx = a.veh.vy = 0; this.driveAI(a, dt, true); }
-      return;
-    }
-    // 플레이어 진행
+    if (!R.started) { this.updateStart(R, dt); return; }
+    // ---- 플레이어 진행 ----
+    const prevIdx = R.idx;
     const pIdx = trackIndex(r, v.pos, R.idx, 30);
-    if (pIdx < n * 0.2 && R.idx > n * 0.8) { if (R.passedHalf || R.lap === 0) { this.lapDone(R); } R.passedHalf = false; }
-    else if (pIdx > n * 0.8 && R.idx < n * 0.2 && R.lap > 0) { R.lap--; } // 역주행 보정
+    let crossed = false;
+    if (pIdx < n * 0.2 && prevIdx > n * 0.8) { if (R.passedHalf || R.lap === 0) { this.lapDone(R); crossed = true; } R.passedHalf = false; }
+    else if (pIdx > n * 0.8 && prevIdx < n * 0.2 && R.lap > 0) { R.lap--; }
     if (pIdx > n * 0.45 && pIdx < n * 0.55) R.passedHalf = true;
+    // 코너 컷 감지 (짧은 시간에 많은 구간을 건너뜀)
+    const jump = ((pIdx - prevIdx) + n) % n;
+    if (!crossed && jump > 14 && jump < n / 2 && v.speed * dt * 3 < jump * 4) { R.penalty += 3; g.ui.popup('코너 컷!', '+3초 페널티', '#ff5050'); }
     R.idx = pIdx;
+    // 섹터 타임
+    const sec = Math.min(2, Math.floor(pIdx / n * 3));
+    if (R.lap >= 1 && sec !== R.sector && sec === (R.sector + 1) % 3 && !crossed) this.sectorDone(R, R.sector);
+    R.sector = sec;
+    // 트랙 리밋
     const pp = Math.hypot(r.pts[pIdx].x - v.pos.x, r.pts[pIdx].z - v.pos.z);
     R.offTrack = pp > r.width / 2 + 25;
+    if (pp > r.width / 2 + 3.5) R.offT += dt; else {
+      if (R.offT > 0.7) {
+        R.warnings++;
+        if (R.warnings >= 3) { R.penalty += 2; g.ui.popup('트랙 리밋 위반', `+2초 페널티 (경고 ${R.warnings}회)`, '#ff5050'); }
+        else g.ui.popup('트랙 리밋 경고', `${R.warnings}/3 - 세 번째부터 페널티`, '#ff8c2a');
+      }
+      R.offT = 0;
+    }
+    // 역주행
+    const tp = r.pts[pIdx];
+    const along = v.lastVw ? v.lastVw[0] * tp.dx + v.lastVw[1] * tp.dz : 1;
+    R.wrongT = along < -3 ? R.wrongT + dt : 0;
     R.prog = (R.lap - 1) + pIdx / n;
-    // AI
+    // ---- AI ----
     for (const a of this.ai) {
       this.driveAI(a, dt, false);
+      const prev = a.idx;
       const ai = trackIndex(r, a.veh.pos, a.idx, 30);
-      if (ai < n * 0.2 && a.idx > n * 0.8) { a.lap++; if (a.lap > R.laps && !a.finished) { a.finished = R.t; R.results.push({ name: a.name, car: a.car, time: R.t }); } }
+      if (ai < n * 0.2 && prev > n * 0.8) { a.lap++; if (a.lap > R.laps && !a.finished) { a.finished = R.t; R.results.push({ name: a.name, car: a.car, time: R.t, rival: a.rival }); } }
       a.idx = ai; a.prog = (a.lap - 1) + ai / n;
       if (a.finished) a.prog = R.laps + 1 - R.results.findIndex(x => x.name === a.name) * 0.001;
     }
-    // 순위
-    const all = [{ me: true, prog: R.finished ? R.laps + 1 - R.results.findIndex(x => x.me) * 0.001 : R.prog }, ...this.ai];
+    // ---- 차량 충돌 / 슬립스트림 ----
+    const vehs = [v, ...this.ai.map(a => a.veh)];
+    collideVehicles(vehs, (a, b, k) => { if (a === v || b === v) { if (k > 0.1) g.audio.impact(k * 0.8); } });
+    for (const a of vehs) {
+      let d = 0;
+      const fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
+      for (const b of vehs) {
+        if (a === b) continue;
+        const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z;
+        const ahead = dx * fx + dz * fz, lat = Math.abs(dx * fz - dz * fx);
+        if (ahead > 3 && ahead < 30 && lat < 2.2 && a.speed > 20) d = Math.max(d, 0.38 * (1 - ahead / 30));
+      }
+      a.draft += (d - a.draft) * Math.min(1, dt * 3);
+    }
+    // ---- 순위 / 타이밍 타워 ----
+    const pDist = (R.lap - 1) * r.len + r.dist[pIdx];
+    const all = [{ me: true, name: g.net.profile.name, prog: R.finished ? R.laps + 1 - R.results.findIndex(x => x.me) * 0.001 : R.prog, dist: pDist, speed: v.speed },
+      ...this.ai.map(a => ({ name: a.name, prog: a.prog, rival: a.rival, dist: (a.lap - 1) * r.len + r.dist[a.idx], speed: a.veh.speed }))];
     all.sort((a, b) => b.prog - a.prog);
     R.position = all.findIndex(x => x.me) + 1;
+    const lead = all[0];
+    const avgV = Math.max(25, pDist / Math.max(1, R.t));
+    const tower = all.map((x, i) => ({ pos: i + 1, name: x.name, me: x.me, rival: x.rival, gap: i === 0 ? '선두' : `+${((lead.dist - x.dist) / avgV).toFixed(1)}` }));
     const lapT = R.t - R.lapStart;
     g.ui.setRaceHud({
       pos: R.position, total: all.length, lap: Math.min(Math.max(1, R.lap), R.laps), laps: R.laps, time: fmtTime(R.t), lapTime: fmtTime(lapT), best: R.best ? fmtTime(R.best) : '--:--.--',
-      solo: R.kind === 'timeattack', off: R.offTrack,
+      solo: R.kind === 'timeattack', off: R.offTrack, wrong: R.wrongT > 1.5, tower: R.kind === 'race' ? tower : null,
+      tire: Math.round((1 - v.wear) * 100), draft: v.draft > 0.08, penalty: R.penalty, warnings: R.warnings,
     });
     if (R.finished && R.t - R.finished > 0.1) this.finishRace();
+  }
+
+  sectorDone(R, s) {
+    const t = R.t - R.sectorStart; R.sectorStart = R.t;
+    const best = R.sectorBest[s];
+    let col = '#ffd23f', txt = '';
+    if (best == null || t < best) { col = best == null ? '#2ee68a' : '#c06bff'; R.sectorBest[s] = t; txt = best == null ? '' : ` (-${(best - t).toFixed(2)})`; }
+    else txt = ` (+${(t - best).toFixed(2)})`;
+    this.g.ui.sectorFlash(`S${s + 1}  ${t.toFixed(2)}${txt}`, col);
   }
 
   lapDone(R) {
     const g = this.g;
     if (R.lap >= 1) {
+      this.sectorDone(R, 2);
       const lt = R.t - R.lapStart; R.lapTimes.push(lt);
-      if (!R.best || lt < R.best) R.best = lt;
-      g.ui.popup(`랩 ${R.lap} 완료`, fmtTime(lt) + (R.best === lt ? '  베스트 랩!' : ''), '#ffb300');
+      const isBest = !R.best || lt < R.best;
+      if (isBest) R.best = lt;
+      g.ui.popup(`랩 ${R.lap} 완료`, fmtTime(lt) + (isBest ? '  베스트 랩!' : ''), isBest ? '#c06bff' : '#ffb300');
     }
-    R.lap++; R.lapStart = R.t;
+    R.lap++; R.lapStart = R.t; R.sectorStart = R.t;
+    if (R.lap === R.laps && R.laps > 1) g.ui.popup('파이널 랩!', '', '#ffffff');
     if (R.lap > R.laps) { R.finished = R.t; R.results.push({ me: true, name: g.net.profile.name, car: g.player.car, time: R.t }); }
   }
 
   finishRace() {
     const g = this.g, R = this.active;
     if (R.done) return; R.done = true;
-    // 아직 못 들어온 AI는 진행도 기준
+    // 페널티 반영 후 결승 순서 재정렬
+    for (const x of R.results) x.total = x.time + (x.me ? R.penalty : 0);
+    const fin = R.results.slice().sort((a, b) => a.total - b.total);
     const rest = this.ai.filter(a => !a.finished).sort((a, b) => b.prog - a.prog);
-    const results = [...R.results, ...rest.map(a => ({ name: a.name, car: a.car, time: null, dnf: true }))];
+    const results = [...fin, ...rest.map(a => ({ name: a.name, car: a.car, time: null, dnf: true, rival: a.rival }))];
     const pos = results.findIndex(x => x.me) + 1;
+    const rivalPos = results.findIndex(x => x.rival) + 1;
+    const rivalBeaten = R.rival ? pos < rivalPos : false;
     const st = g.player.veh.stats;
-    const base = 3000 + st.pi * 12 + R.road.len * R.laps * 0.4;
+    const diffMult = [0.8, 1, 1.35, 1.7][R.diff] * (R.rival ? 1.5 : 1);
+    const base = (12000 + st.pi * 50 + R.road.len * R.laps * 1.2) * diffMult;
     let credits, xp;
     if (R.kind === 'race') {
-      credits = Math.round(base * [1, 0.7, 0.5, 0.35, 0.25, 0.2, 0.15, 0.1][pos - 1] / 100) * 100;
-      xp = Math.round(600 + R.laps * R.road.len * 0.15 + (8 - pos) * 220);
+      credits = Math.round(base * [1, 0.7, 0.55, 0.45, 0.38, 0.32, 0.27, 0.22][pos - 1] / 100) * 100;
+      if (R.best && R.best === Math.min(R.best, ...R.lapTimes)) credits += 2000;
+      xp = Math.round((1500 + R.laps * R.road.len * 0.3 + (8 - pos) * 400) * diffMult);
     } else {
-      credits = Math.round(base * 0.35 / 100) * 100; xp = Math.round(400 + R.laps * R.road.len * 0.12);
+      credits = Math.round(base * 0.4 / 100) * 100; xp = Math.round(1000 + R.laps * R.road.len * 0.25);
     }
     g.reward({ type: R.kind === 'race' ? 'race' : 'ta', position: R.kind === 'race' ? pos : 0, circuit: R.circuit.id, xp, credits }, true);
     if (R.kind === 'timeattack') {
       const key = 'rw_ta_' + R.circuit.id; const prev = +localStorage.getItem(key) || 0;
-      if (!prev || R.best < prev) localStorage.setItem(key, R.best);
+      if (R.best && (!prev || R.best < prev)) localStorage.setItem(key, R.best);
     }
-    g.ui.showResults({ title: R.circuit.name, kind: R.kind, results, pos, credits, xp, best: R.best ? fmtTime(R.best) : '-', lapTimes: R.lapTimes.map(fmtTime), fmt: fmtTime });
+    g.ui.showResults({ title: R.circuit.name, kind: R.kind, results, pos, credits, xp, best: R.best ? fmtTime(R.best) : '-', lapTimes: R.lapTimes.map(fmtTime), fmt: fmtTime,
+      penalty: R.penalty, rival: !!R.rival, rivalBeaten });
+    g.emit('raceFinish', { kind: R.kind, circuit: R.circuit.id, pos, rival: !!R.rival, rivalBeaten });
     this.endEvent(false);
   }
 
@@ -309,7 +397,8 @@ export class Events {
     if (this.active && (this.active.kind === 'race' || this.active.kind === 'timeattack')) {
       setTimeout(() => this.clearAI(), cancel ? 0 : 4000);
       if (this.finishLine) { this.scene.remove(this.finishLine); this.finishLine = null; }
-      this.g.ui.setRaceHud(null);
+      this.g.ui.setRaceHud(null); this.g.ui.startLights(-1);
+      const v = this.g.player.veh; v.wearOn = false; v.wear = 0; v.draft = 0;
       if (cancel) this.g.ui.popup('이벤트 종료', '자유 주행으로 돌아갑니다', '#aaa');
     }
     if (this.active && this.active.kind === 'drift') this.g.ui.setEventHud('');
@@ -321,42 +410,64 @@ export class Events {
     this.ai = [];
   }
 
+  // 부호 있는 곡률 (+: 왼쪽 코너)
+  curv(r, i) {
+    const n = r.pts.length, p0 = r.pts[(i + n) % n], p1 = r.pts[(i + 3 + n) % n];
+    return -(p0.dx * p1.dz - p0.dz * p1.dx) / 12;
+  }
+
   driveAI(a, dt, frozen) {
     const R = this.active; const v = a.veh;
-    if (!R || frozen) { v.throttle = 0; v.brake = 1; v.steer = 0; }
+    if (!R || frozen) { v.throttle = R && R.t > -2 ? 0.5 + Math.random() * 0.3 : 0; v.brake = 1; v.steer = 0; }
     else {
-      const r = R.road, n = r.pts.length;
-      const look = 6 + v.speed * 0.55;
-      const steps = Math.round(look / 4);
-      const t = r.pts[(a.idx + steps) % n];
-      const nx = t.dz, nz = -t.dx;
-      // 차선 오프셋 + 다른 차 피하기
-      let lane = a.lane * r.width * 0.5;
-      const tx = t.x + nx * lane, tz = t.z + nz * lane;
-      const dx = tx - v.pos.x, dz = tz - v.pos.z;
+      const r = R.road, n = r.pts.length, hw = r.width / 2;
+      // 레이싱 라인: 진입 시 바깥, 에이펙스에서 안쪽
+      let kNear = 0, kFar = 0;
+      for (let k = 2; k <= 8; k++) kNear += this.curv(r, a.idx + k);
+      for (let k = 12; k <= 22; k++) kFar += this.curv(r, a.idx + k);
+      let line = Math.max(-0.7, Math.min(0.7, kNear / 7 * 90 - kFar / 11 * 55));
+      // 앞차 추월: 같은 라인 앞에 느린 차가 있으면 반대편으로
       const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
-      const local = Math.atan2(dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw), dx * fx + dz * fz); // +: 왼쪽
+      const others = [this.g.player.veh, ...this.ai.filter(b => b !== a).map(b => b.veh)];
+      let block = null;
+      for (const o of others) {
+        const dx = o.pos.x - v.pos.x, dz = o.pos.z - v.pos.z;
+        const ahead = dx * fx + dz * fz, lat = dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw);
+        if (ahead > 0 && ahead < 18 && Math.abs(lat) < 2.6 && (!block || ahead < block.ahead)) block = { ahead, lat, o };
+      }
+      if (block) {
+        if (!a.passSide) a.passSide = block.lat > 0 ? -1 : 1;
+        a.laneT = Math.min(1, a.laneT + dt * 1.5);
+      } else { a.laneT = Math.max(0, a.laneT - dt * 0.5); if (a.laneT === 0) a.passSide = 0; }
+      const target = Math.max(-0.82, Math.min(0.82, line * (1 - a.laneT) + (a.passSide || 0) * 0.6 * a.laneT + a.lane * 0.25));
+      const look = 7 + v.speed * 0.5;
+      const t = r.pts[(a.idx + Math.round(look / 4)) % n];
+      const nx = t.dz, nz = -t.dx;
+      const tx = t.x + nx * target * hw, tz = t.z + nz * target * hw;
+      const dx = tx - v.pos.x, dz = tz - v.pos.z;
+      const local = Math.atan2(dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw), dx * fx + dz * fz);
       v.steer = Math.max(-1, Math.min(1, -local * 2.4));
-      // 곡률 기반 목표 속도
-      let maxK = 0;
+      // 곡률 기반 목표 속도 (제동 거리 고려)
+      let minV = 1e9;
       const span = Math.max(12, Math.round((v.speed * v.speed / 14 + 30) / 4));
       for (let k = 2; k < span; k += 2) {
-        const p0 = r.pts[(a.idx + k) % n], p1 = r.pts[(a.idx + k + 3) % n];
-        const ang = Math.abs(Math.atan2(p0.dx * p1.dz - p0.dz * p1.dx, p0.dx * p1.dx + p0.dz * p1.dz)) / 12;
-        // 멀리 있는 커브는 제동거리 고려
-        const dist = k * 4; const vlim = Math.sqrt(v.mu * 9.81 * 1.1 / Math.max(ang, 1e-4));
-        const reach = Math.sqrt(vlim * vlim + 2 * 9.81 * v.mu * 0.85 * dist);
-        maxK = Math.max(maxK, 1 / (reach * reach + 1e-3));
+        const ang = Math.abs(this.curv(r, a.idx + k));
+        const vlim = Math.sqrt(v.mu * 9.81 * 1.05 * (1 - v.wear * 0.09) / Math.max(ang, 1e-4));
+        const reach = Math.sqrt(vlim * vlim + 2 * 9.81 * v.mu * 0.8 * k * 4);
+        minV = Math.min(minV, reach);
       }
-      let target = Math.sqrt(1 / Math.max(maxK, 1e-6)) * a.skill;
-      // 러버밴딩
-      const gap = a.prog - R.prog;
-      target *= gap > 0.08 ? 0.93 : gap < -0.08 ? 1.06 : 1;
-      if (v.speed < target - 1) { v.throttle = 1; v.brake = 0; }
-      else if (v.speed > target + 2) { v.throttle = 0; v.brake = Math.min(1, (v.speed - target) / 8); }
-      else { v.throttle = 0.4; v.brake = 0; }
+      // 가끔 실수 (브레이킹 지점 놓침 / 너무 일찍 제동)
+      a.mistakeT -= dt;
+      if (a.mistakeT <= 0 && Math.random() < dt * (1 - a.skill) * 0.4) { a.mistakeT = 1.5; a.mistake = Math.random() < 0.5 ? 1.07 : 0.85; }
+      const mk = a.mistakeT > 0 ? a.mistake : 1;
+      let tv = minV * a.skill * mk;
+      // 러버밴딩 (쉬움/보통에서만 약하게)
+      if (R.diff <= 1 && !a.rival) { const gap = a.prog - R.prog; tv *= gap > 0.1 ? 0.95 : gap < -0.1 ? 1.04 : 1; }
+      if (block && block.ahead < 8 && block.o.speed < v.speed - 2 && a.laneT < 0.6) tv = Math.min(tv, block.o.speed + 1);
+      if (v.speed < tv - 1) { v.throttle = 1; v.brake = 0; }
+      else if (v.speed > tv + 1.5) { v.throttle = 0; v.brake = Math.min(1, (v.speed - tv) / 6); }
+      else { v.throttle = 0.45; v.brake = 0; }
       v.handbrake = 0;
-      // 리셋 (막혔거나 이탈)
       const off = Math.hypot(r.pts[a.idx].x - v.pos.x, r.pts[a.idx].z - v.pos.z);
       a.stuck = (v.speed < 2 ? (a.stuck || 0) + dt : 0);
       if (off > r.width + 20 || a.stuck > 4 || v.inWater > 1) {
@@ -366,6 +477,7 @@ export class Events {
     const sub = 2; for (let i = 0; i < sub; i++) v.step(dt / sub);
     v.applyTo(a.model);
     a.model.setBrake(v.brake > 0.1);
+    a.model.setHeadlights(this.world.nightFactor);
     if (a.voice) {
       const d = a.veh.pos.distanceTo(this.g.camera.position);
       if (d < 250) a.voice.update(v.rpm, v.throttle, 0, dt, v.pos); else a.voice.update(v.idle, 0, 0, dt, v.pos);

@@ -114,6 +114,7 @@ wss.on('connection', (ws) => {
           db.profiles[token] = backup || E.newProfile(cleanText(m.name, 16) || 'Driver');
           markDirty();
         }
+        E.migrateProfile(db.profiles[token]); markDirty();
         c.token = token; c.name = db.profiles[token].name;
         reply({ ok: true, token, profile: db.profiles[token] });
         send(ws, { t: 'auctions', list: db.auctions.map(publicAuction) });
@@ -150,6 +151,7 @@ wss.on('connection', (ws) => {
           case 'select': r = E.actSelect(p, a.uid); break;
           case 'reward': r = E.actReward(p, a.r || {}); break;
           case 'wheelspin': r = E.actWheelspin(p); break;
+          case 'story': r = E.actStory(p, a.ch | 0); break;
           case 'rename': { const n = cleanText(a.name, 16); if (n) { p.name = n; c.name = n; } r = { ok: !!n }; break; }
           default: r = { ok: false, err: '알 수 없는 액션' };
         }

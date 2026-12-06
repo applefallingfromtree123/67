@@ -1,5 +1,6 @@
 // Racing World - 경제/레벨/성능지수(PI) 공용 로직 (서버·클라이언트 공용)
 import { CARS, CAR_BY_ID } from './cars.js';
+import { CHAPTERS } from './story.js';
 
 export const MAX_LEVEL = 50;
 export const TIERS = [
@@ -91,7 +92,7 @@ export function makeOwnedCar(carId) {
 
 export function newProfile(name) {
   return {
-    name: String(name || 'Driver').slice(0, 16), credits: 60000, xp: 0, level: 1,
+    name: String(name || 'Driver').slice(0, 16), credits: 300000, xp: 0, level: 1, v2: true, story: { ch: 0 },
     cars: [], current: null, starterPicked: false, wheelspins: 1,
     stats: { races: 0, wins: 0, podiums: 0, driftBest: 0, speedBest: 0, distance: 0, circuitsWon: {} },
     created: Date.now(),
@@ -117,7 +118,7 @@ export function actBuyCar(p, carId) {
 export function sellValue(oc) {
   const c = CAR_BY_ID[oc.carId];
   let up = 0; for (const k in oc.up) for (let l = 1; l <= oc.up[k]; l++) up += upgradeCost(oc.carId, k, l);
-  return Math.round((c.price * 0.5 + up * 0.3) / 100) * 100;
+  return Math.round((c.price * 0.7 + up * 0.5) / 100) * 100;
 }
 export function actSellCar(p, uid) {
   const i = p.cars.findIndex(c => c.uid === uid);
@@ -175,8 +176,8 @@ export function actSelect(p, uid) {
 
 // 이벤트 보상 (클라이언트에서 계산된 결과 → 상한 적용)
 export function actReward(p, r) {
-  const xp = Math.max(0, Math.min(6000, r.xp | 0));
-  const cr = Math.max(0, Math.min(60000, r.credits | 0));
+  const xp = Math.max(0, Math.min(25000, r.xp | 0));
+  const cr = Math.max(0, Math.min(600000, r.credits | 0));
   const before = levelFromXp(p.xp).level;
   p.xp += xp; p.credits += cr;
   const lv = levelFromXp(p.xp).level; p.level = lv;
@@ -200,11 +201,32 @@ export function actWheelspin(p, rnd = Math.random) {
     const oc = makeOwnedCar(c.id); if (p.cars.length < 120) p.cars.push(oc);
     return { ok: true, prize: 'car', carId: c.id, car: oc };
   }
-  const amounts = [5000, 10000, 15000, 25000, 50000, 100000, 250000];
+  const amounts = [20000, 40000, 60000, 100000, 200000, 400000, 1000000];
   const w = [30, 25, 18, 12, 9, 5, 1]; let t = rnd() * 100, a = amounts[0];
   for (let i = 0; i < w.length; i++) { if (t < w[i]) { a = amounts[i]; break; } t -= w[i]; }
   p.credits += a;
   return { ok: true, prize: 'credits', amount: a };
+}
+
+// 기존 플레이어 데이터 업데이트 (v2: 시작 자금 증가 + 스토리)
+export function migrateProfile(p) {
+  if (!p) return p;
+  if (!p.v2) { p.v2 = true; p.credits = (p.credits || 0) + 240000; }
+  if (!p.story || typeof p.story.ch !== 'number') p.story = { ch: 0 };
+  return p;
+}
+
+// 스토리 챕터 완료 → 보상 (순서대로만 가능)
+export function actStory(p, ch) {
+  migrateProfile(p);
+  if (ch !== p.story.ch || !CHAPTERS[ch]) return { ok: false, err: '잘못된 챕터' };
+  const rw = CHAPTERS[ch].reward;
+  const r = actReward(p, { type: 'story', xp: rw.xp, credits: 0 });
+  p.credits += rw.credits; r.credits = rw.credits;
+  let car = null;
+  if (rw.car && CAR_BY_ID[rw.car]) { car = makeOwnedCar(rw.car); p.cars.push(car); }
+  p.story.ch++;
+  return { ...r, ok: true, car, ch: p.story.ch };
 }
 
 export function sanitizeProfile(p) {
@@ -221,5 +243,7 @@ export function sanitizeProfile(p) {
   }));
   n.current = n.cars.find(c => c.uid === p.current) ? p.current : (n.cars[0] && n.cars[0].uid) || null;
   n.stats = { ...n.stats, ...(p.stats || {}) };
-  return n;
+  n.v2 = !!p.v2; n.credits = n.credits; if (!p.v2) n.v2 = false;
+  n.story = { ch: Math.max(0, Math.min(CHAPTERS.length, (p.story && p.story.ch) | 0)) };
+  return migrateProfile(n);
 }

@@ -290,7 +290,7 @@ export class World {
       const ind = [];
       for (let i = 0; i < n - 1; i++) for (let j = 0; j < cols - 1; j++) {
         const a = i * cols + j, b = a + 1, c = a + cols, d = c + 1;
-        ind.push(a, b, c, b, d, c);
+        ind.push(a, c, b, b, c, d);
       }
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -349,12 +349,11 @@ export class World {
         [[x + hx, z - hz], [x - hx, z - hz], [0, 0, -1], hx * 2],
         [[x - hx, z - hz], [x - hx, z + hz], [-1, 0, 0], hz * 2],
       ];
-      const u0 = style * 0.25; // 4가지 외관 스타일
       for (const [a, b, n, w] of faces) {
         const base = pos.length / 3;
         pos.push(a[0], y0, a[1], b[0], y0, b[1], b[0], y1, b[1], a[0], y1, a[1]);
         for (let i = 0; i < 4; i++) nor.push(...n);
-        const uw = Math.max(1, Math.round(w / 8)), vh = Math.max(1, Math.round(hgt / 4));
+        const uw = Math.max(1, Math.round(w / 16 * 4)) / 4, vh = style === 6 ? 1 : Math.max(0.5, Math.round(hgt / 4)) / 2;
         // 텍스처는 u축 4개 스타일 영역, 반복은 셰이더 없이 소수부 사용 불가 → 스타일 영역 안에서 반복 위해 별도 처리
         uv.push(0, 0, uw, 0, uw, vh, 0, vh);
         ind.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -364,12 +363,16 @@ export class World {
       for (let i = 0; i < 4; i++) nor.push(0, 1, 0);
       uv.push(0.01, 0.01, 0.02, 0.01, 0.02, 0.02, 0.01, 0.02); // 지붕 → 텍스처 어두운 모서리 (반복 안함)
       ind.push(base, base + 1, base + 2, base, base + 2, base + 3);
-      void u0;
     };
-    // 스타일별로 메쉬를 나누어 텍스처 반복을 사용
-    const styles = [[], [], [], []];
+    // 스타일별로 메쉬를 나누어 텍스처 반복을 사용 (0~5: 빌딩 외관, 6: 1층 상가)
+    const NS = 6, SHOP = 6;
+    const styles = [[], [], [], [], [], [], []];
     const placed = [];
+    const detail = []; // 지붕 설비·코니스·인도·차양 (버텍스 컬러 병합)
+    const box = (x, y, z, sx, sy, sz, col, ry = 0) => { const g = new THREE.BoxGeometry(sx, sy, sz); if (ry) g.rotateY(ry); g.translate(x, y + sy / 2, z); detail.push(colorGeo(g, col)); };
+    const cyl = (x, y, z, r, h, col, seg = 12) => { const g = new THREE.CylinderGeometry(r, r, h, seg); g.translate(x, y + h / 2, z); detail.push(colorGeo(g, col)); };
     const SP = 58;
+    let tallest = null;
     for (let gz = -15; gz <= 15; gz++) for (let gx = -15; gx <= 15; gx++) {
       const x = CITY.x + gx * SP + (rnd() - 0.5) * 10, z = CITY.z + gz * SP + (rnd() - 0.5) * 10;
       const dc = Math.hypot(x - CITY.x, z - CITY.z);
@@ -379,10 +382,58 @@ export class World {
       if (corners.some(([a, b]) => this.roadDistAt(a, b) < 9)) continue;
       const center = 1 - dc / 800;
       const hgt = 12 + Math.pow(rnd(), 1.5) * 50 + center * center * (60 + rnd() * 160);
-      const y0 = Math.min(...corners.map(([a, b]) => this.heightAt(a, b))) - 1;
-      styles[Math.floor(rnd() * 4)].push([x, z, hx, hz, y0, hgt + 1]);
+      const hs = corners.map(([a, b]) => this.heightAt(a, b));
+      const y0 = Math.min(...hs) - 1, gy = Math.max(...hs) + 0.25;
+      const top = gy + hgt;
+      // 스타일: 도심 고층은 유리 커튼월 위주
+      let st = Math.floor(rnd() * NS);
+      if (hgt > 110 && rnd() < 0.6) st = rnd() < 0.5 ? 2 : 4;
+      if (hgt < 35 && (st === 2 || st === 4)) st = rnd() < 0.5 ? 1 : 5;
+      // 인도 + 연석
+      box(x, y0, z, hx * 2 + 3.6, gy - y0, hz * 2 + 3.6, '#9d9d98');
+      box(x, gy - 0.02, z, hx * 2 + 3.7, 0.04, hz * 2 + 3.7, '#b4b2ab');
+      // 1층 상가
+      let base = y0;
+      if (hgt > 20 && rnd() < 0.75) {
+        styles[SHOP].push([x, z, hx + 0.3, hz + 0.3, y0, gy + 5 - y0]);
+        base = gy + 5;
+        // 차양
+        const ac = ['#a3262a', '#1f4e79', '#2d6a3e', '#333', '#b3741c'][Math.floor(rnd() * 5)];
+        if (rnd() < 0.7) box(x, gy + 3.6, z + hz + 1.0, hx * 1.6, 0.25, 1.6, ac);
+        if (rnd() < 0.7) box(x, gy + 3.6, z - hz - 1.0, hx * 1.6, 0.25, 1.6, ac);
+        if (rnd() < 0.5) box(x + hx + 1.0, gy + 3.6, z, 1.6, 0.25, hz * 1.6, ac);
+        if (rnd() < 0.5) box(x - hx - 1.0, gy + 3.6, z, 1.6, 0.25, hz * 1.6, ac);
+        box(x, gy + 5, z, hx * 2 + 0.9, 0.5, hz * 2 + 0.9, '#55585c'); // 상가 위 띠
+      }
+      // 셋백 타워 (계단식)
+      const tiers = hgt > 70 && rnd() < 0.65 ? (hgt > 150 ? 3 : 2) : 1;
+      const split = tiers === 3 ? [0.55, 0.3, 0.15] : tiers === 2 ? [0.7, 0.3] : [1];
+      let yb = base, thx = hx, thz = hz;
+      const cornice = st === 1 || st === 5 ? '#c9bda6' : st === 2 || st === 4 ? '#2b3036' : '#6d737a';
+      split.forEach((f, k) => {
+        const h = k === split.length - 1 ? top - yb : (top - base) * f;
+        styles[st].push([x, z, thx, thz, yb, h]);
+        yb += h;
+        box(x, yb, z, thx * 2 + 0.6, 0.9, thz * 2 + 0.6, cornice); // 코니스/패러핏
+        if (k < split.length - 1) { thx *= 0.72 + rnd() * 0.1; thz *= 0.72 + rnd() * 0.1; }
+      });
+      const ry = yb + 0.9;
+      // 옥상 설비
+      if (rnd() < 0.5) box(x + (rnd() - 0.5) * thx, ry, z + (rnd() - 0.5) * thz, thx * 0.6, 3.5, thz * 0.5, '#7b8087'); // 엘리베이터 기계실
+      const nAC = 2 + Math.floor(rnd() * 4);
+      for (let k = 0; k < nAC; k++) box(x + (rnd() - 0.5) * thx * 1.4, ry, z + (rnd() - 0.5) * thz * 1.4, 2 + rnd() * 2, 1.4, 1.6 + rnd() * 2, '#a9acaf');
+      if ((st === 1 || st === 5) && rnd() < 0.6) { const tx = x + (rnd() - 0.5) * thx, tz = z + (rnd() - 0.5) * thz; cyl(tx, ry, tz, 2.2, 4, '#6a4b33', 14); for (const [ax, az] of [[-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]]) box(tx + ax, ry - 0.0, tz + az, 0.2, 0.01, 0.2, '#333'); }
+      if (hgt > 90 && rnd() < 0.7) { cyl(x + thx * 0.4, ry, z - thz * 0.4, 0.25, 12 + rnd() * 20, '#bfc3c7', 6); }
+      if (!tallest || top > tallest.top) tallest = { x, z, top: ry, thx, thz };
       placed.push([x, z]);
       this.addCollider({ x, z, hx, hz });
+    }
+    // 최고층 빌딩 옥상 헬리패드 + 첨탑
+    if (tallest) {
+      const { x, z, top } = tallest;
+      cyl(x, top, z, Math.min(tallest.thx, tallest.thz) * 0.8, 0.4, '#2c3036', 24);
+      const ring = new THREE.TorusGeometry(Math.min(tallest.thx, tallest.thz) * 0.62, 0.35, 4, 32); ring.rotateX(Math.PI / 2); ring.translate(x, top + 0.45, z); detail.push(colorGeo(ring, '#f2c200'));
+      box(x - 2, top + 0.4, z, 0.8, 0.08, 7, '#ffffff'); box(x + 2, top + 0.4, z, 0.8, 0.08, 7, '#ffffff'); box(x, top + 0.4, z, 4, 0.08, 0.8, '#ffffff');
     }
     // 교외 주택
     const houses = [];
@@ -409,12 +460,17 @@ export class World {
       g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
       g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       g.setIndex(ind);
-      const { map, emissive } = makeBuildingTexture(s);
-      const m = new THREE.MeshStandardMaterial({ map, emissiveMap: emissive, emissive: 0xffe2a8, emissiveIntensity: 0, roughness: 0.45, metalness: 0.35 });
+      const { map, emissive, rough } = makeBuildingTexture(s);
+      const glass = s === 2 || s === 4;
+      const m = new THREE.MeshStandardMaterial({ map, emissiveMap: emissive, emissive: 0xffe2a8, emissiveIntensity: 0, roughnessMap: rough, roughness: 1, metalness: glass ? 0.85 : 0.25, envMapIntensity: glass ? 1.6 : 1 });
       this.buildingMats.push(m);
       const mesh = new THREE.Mesh(g, m); mesh.castShadow = true; mesh.receiveShadow = true;
       this.cityGroup.add(mesh);
     });
+    {
+      const dm = new THREE.Mesh(mergeGeoms(detail), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0.1 }));
+      dm.castShadow = true; dm.receiveShadow = true; this.cityGroup.add(dm);
+    }
     // 주택 (벽 + 지붕)
     {
       const wall = new THREE.BoxGeometry(1, 1, 1); wall.translate(0, 0.5, 0);
@@ -634,7 +690,7 @@ export class World {
     const fogC = new THREE.Color().setRGB(lerp(0.03, 0.75, day), lerp(0.04, 0.8, day) - warm * 0.12, lerp(0.08, 0.88, day) - warm * 0.3);
     this.scene.fog.color.copy(fogC);
     this.renderer.toneMappingExposure = lerp(0.95, 0.5, day);
-    for (const m of this.buildingMats || []) m.emissiveIntensity = this.nightFactor * 1.4;
+    for (const m of this.buildingMats || []) m.emissiveIntensity = this.nightFactor * 1.1;
     if (this.lampHeadMat) this.lampHeadMat.emissiveIntensity = this.nightFactor * 3;
     if (this.cloud) this.cloud.material.color.setScalar(lerp(0.04, 1, day));
     // 환경맵 갱신
@@ -722,22 +778,63 @@ function makeRoadTexture({ kerbs, center }) {
   return t;
 }
 function makeBuildingTexture(style) {
-  const [c, g] = canvas(256, 256), [ce, ge] = canvas(256, 256);
-  const pal = [['#8d96a3', '#1b2836', '#2e4a66'], ['#b7a58b', '#2a2a2a', '#3d3a35'], ['#5e6b78', '#0f1d2b', '#86a9c9'], ['#d8d8d8', '#22303c', '#507090']][style];
-  g.fillStyle = pal[0]; g.fillRect(0, 0, 256, 256);
-  ge.fillStyle = '#000'; ge.fillRect(0, 0, 256, 256);
-  // 8m x 4m 타일 하나 = 256x256: 창문 2열 x 1행
-  for (let wx = 0; wx < 2; wx++) {
-    const x = 12 + wx * 128, y = 40;
-    const grd = g.createLinearGradient(x, y, x + 104, y + 180);
-    grd.addColorStop(0, pal[2]); grd.addColorStop(1, pal[1]);
-    g.fillStyle = grd; g.fillRect(x, y, 104, 180);
-    if (Math.random() < 0.55) { ge.fillStyle = `rgb(${200 + Math.random() * 55},${170 + Math.random() * 60},${110 + Math.random() * 60})`; ge.fillRect(x, y, 104, 180); }
+  // 타일 하나 = 가로 16m x 세로 8m (4열 x 2층). 512x512
+  const S = 512, [c, g] = canvas(S, S), [ce, ge] = canvas(S, S), [cr, gr] = canvas(S, S);
+  ge.fillStyle = '#000'; ge.fillRect(0, 0, S, S);
+  const lit = () => { ge.fillStyle = `rgb(${200 + Math.random() * 55},${165 + Math.random() * 65},${100 + Math.random() * 70})`; };
+  if (style === 6) {
+    // 1층 상가: 쇼윈도 + 간판
+    g.fillStyle = '#3c3f44'; g.fillRect(0, 0, S, S);
+    gr.fillStyle = '#b0b0b0'; gr.fillRect(0, 0, S, S);
+    for (let k = 0; k < 2; k++) {
+      const x = 8 + k * 256;
+      const hue = Math.floor(Math.random() * 360);
+      g.fillStyle = `hsl(${hue},65%,45%)`; g.fillRect(x, 20, 240, 70);
+      g.fillStyle = '#fff'; g.font = 'bold 40px sans-serif'; g.textAlign = 'center';
+      g.fillText(['CAFE', 'PIZZA', 'SHOP', 'BANK', 'MART', 'BAR', 'HOTEL', 'MOTORS'][Math.floor(Math.random() * 8)], x + 120, 70);
+      ge.fillStyle = `hsl(${hue},80%,55%)`; ge.fillRect(x, 20, 240, 70);
+      const grd = g.createLinearGradient(0, 110, 0, 500); grd.addColorStop(0, '#5a7088'); grd.addColorStop(1, '#1a2430');
+      g.fillStyle = grd; g.fillRect(x + 6, 110, 228, 390);
+      gr.fillStyle = '#151515'; gr.fillRect(x + 6, 110, 228, 390);
+      g.fillStyle = '#25282c'; g.fillRect(x + 116, 110, 8, 390); g.fillRect(x + 6, 300, 228, 6);
+      ge.fillStyle = '#ffdca0'; ge.fillRect(x + 6, 110, 228, 390); ge.fillStyle = '#000'; ge.fillRect(x + 116, 110, 8, 390);
+    }
+  } else {
+    const pal = [
+      ['#8d96a3', '#1b2836', '#2e4a66', '#6d7580'], ['#b9a487', '#232220', '#3d3a35', '#9a876c'], ['#1d2630', '#0d1722', '#3a5e80', '#141b22'],
+      ['#e2e2df', '#1d2833', '#4d6d8d', '#c6c6c2'], ['#26403f', '#0b1d1f', '#3e8a8a', '#1a2c2c'], ['#8a4a3a', '#1e1a18', '#3b3633', '#6e3a2c'],
+    ][style];
+    const glass = style === 2 || style === 4;
+    g.fillStyle = pal[0]; g.fillRect(0, 0, S, S);
+    gr.fillStyle = glass ? '#3a3a3a' : '#c8c8c8'; gr.fillRect(0, 0, S, S);
+    for (let fl = 0; fl < 2; fl++) for (let col = 0; col < 4; col++) {
+      let x = col * 128, y = fl * 256, w = 128, h = 256;
+      if (glass) { x += 3; y += 3; w -= 6; h -= 30; }
+      else if (style === 3) { x += 0; y += 70; w = 128; h = 120; }
+      else { x += 18; y += 46; w -= 36; h -= 92; }
+      const grd = g.createLinearGradient(x, y, x + w * 0.6, y + h);
+      grd.addColorStop(0, pal[2]); grd.addColorStop(1, pal[1]);
+      g.fillStyle = grd; g.fillRect(x, y, w, h);
+      gr.fillStyle = '#121212'; gr.fillRect(x, y, w, h);
+      // 반사 하이라이트·블라인드
+      g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(x, y, w, h * 0.12);
+      if (Math.random() < 0.35) { g.fillStyle = 'rgba(220,215,200,0.35)'; g.fillRect(x, y, w, h * (0.2 + Math.random() * 0.5)); }
+      // 멀리언(창틀)
+      g.fillStyle = pal[3];
+      g.fillRect(x + w / 2 - 2, y, 4, h);
+      if (!glass) { g.fillRect(x, y + h * 0.3, w, 3); g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x - 4, y + h, w + 8, 6); }
+      if (Math.random() < 0.32) { lit(); ge.fillRect(x, y, w, h); ge.fillStyle = '#000'; ge.fillRect(x + w / 2 - 2, y, 4, h); }
+    }
+    // 층 슬래브 라인
+    g.fillStyle = glass ? '#0a0e12' : 'rgba(0,0,0,0.18)';
+    for (let fl = 0; fl < 2; fl++) g.fillRect(0, fl * 256 + 250, S, 6);
   }
-  g.fillStyle = '#3a3d42'; g.fillRect(0, 0, 8, 8); // 지붕 색 (uv 0.01~0.02)
-  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
+  g.fillStyle = '#3a3d42'; g.fillRect(0, 0, 16, 16); // 지붕 색 (uv 0.01~0.02)
+  ge.fillStyle = '#000'; ge.fillRect(0, 0, 16, 16);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   const e = new THREE.CanvasTexture(ce); e.wrapS = e.wrapT = THREE.RepeatWrapping; e.colorSpace = THREE.SRGBColorSpace;
-  return { map: t, emissive: e };
+  const r = new THREE.CanvasTexture(cr); r.wrapS = r.wrapT = THREE.RepeatWrapping;
+  return { map: t, emissive: e, rough: r };
 }
 function makeCheckerTexture() {
   const [c, g] = canvas(256, 32);

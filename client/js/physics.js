@@ -18,6 +18,9 @@ export class Vehicle {
     this.wheelRot = 0; this.slipFront = 0; this.slipRear = 0; this.spin = 0; this.ax = 0;
     this.surface = 0; this.inWater = 0; this.collision = 0;
     this.assist = { tcs: true, stm: true, abs: true };
+    this.draft = 0;      // 슬립스트림 (0~0.4 공기저항 감소)
+    this.wear = 0;       // 타이어 마모 (0~1)
+    this.wearOn = false; // 레이스 중에만 마모
     this.setCar(carId, up, tune);
   }
 
@@ -96,7 +99,7 @@ export class Vehicle {
     const ground = w.heightAt(this.pos.x, this.pos.z);
     this.surface = w.surfaceAt(this.pos.x, this.pos.z);
     const surfMu = this.surface === 0 ? 1 : this.surface === 1 ? this.offroadK : 0.4;
-    const mu = this.mu * surfMu;
+    const mu = this.mu * surfMu * (1 - this.wear * 0.09);
 
     // ----- 변속/엔진 -----
     const wheelW = this.vx / this.wheelR;
@@ -187,7 +190,7 @@ export class Vehicle {
     }
 
     // ----- 저항 -----
-    const drag = 0.5 * 1.2 * this.cda * this.speed;
+    const drag = 0.5 * 1.2 * this.cda * this.speed * (1 - this.draft);
     const roll = this.surface === 0 ? 12 : 40;
     const dragX = -drag * this.vx - roll * this.vx * (this.airborne ? 0 : 1);
     const dragY = -drag * this.vy;
@@ -288,6 +291,10 @@ export class Vehicle {
     this.bodyRoll += ((latAcc * 0.0075) * stiff - this.bodyRoll) * Math.min(1, dt * 8);
     this.wheelRot += this.vx / this.wheelR * dt * (this.handbrake > 0 ? 0 : 1);
     this.lastVw = [vwx, vwz];
+    if (this.wearOn && !this.airborne) {
+      const slipW = Math.abs(this.slipRear) + Math.abs(this.slipFront) * 0.7 + this.spin * 0.5 + (this.handbrake ? 0.3 : 0);
+      this.wear = Math.min(1, this.wear + dt * speed * (0.0000045 + slipW * 0.00004) * (this.surface === 0 ? 1 : 1.6));
+    }
   }
 
   applyTo(model, rideOffset = 0) {
@@ -303,5 +310,39 @@ export class Vehicle {
       if (wh.front) wh.pivot.rotation.y = this.steerAngle;
     }
     if (model.steer) model.steer.rotation.z = this.steerAngle * 6;
+  }
+}
+
+// 차량 간 충돌 (각 차를 앞/뒤 원 2개로 근사)
+export function collideVehicles(list, onHit) {
+  const circles = v => {
+    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw), o = v.L * 0.42;
+    return [[v.pos.x + fx * o, v.pos.z + fz * o], [v.pos.x - fx * o, v.pos.z - fz * o]];
+  };
+  const worldVel = v => { const c = Math.cos(v.yaw), s = Math.sin(v.yaw); return [Math.sin(v.yaw) * v.vx + c * v.vy, Math.cos(v.yaw) * v.vx - s * v.vy]; };
+  const setVel = (v, wx, wz) => { const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw), lx = Math.cos(v.yaw), lz = -Math.sin(v.yaw); v.vx = wx * fx + wz * fz; v.vy = wx * lx + wz * lz; };
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    const a = list[i], b = list[j];
+    if (Math.abs(a.pos.x - b.pos.x) > 8 || Math.abs(a.pos.z - b.pos.z) > 8 || Math.abs(a.pos.y - b.pos.y) > 3) continue;
+    const ca = circles(a), cb = circles(b), ra = a.halfW * 0.95, rb = b.halfW * 0.95;
+    for (const [ax, az] of ca) for (const [bx, bz] of cb) {
+      const dx = bx - ax, dz = bz - az, d = Math.hypot(dx, dz), m = ra + rb;
+      if (d >= m || d < 1e-4) continue;
+      const nx = dx / d, nz = dz / d, pen = (m - d);
+      const wa = b.mass / (a.mass + b.mass), wb = a.mass / (a.mass + b.mass);
+      a.pos.x -= nx * pen * wa; a.pos.z -= nz * pen * wa; b.pos.x += nx * pen * wb; b.pos.z += nz * pen * wb;
+      const [avx, avz] = worldVel(a), [bvx, bvz] = worldVel(b);
+      const rel = (bvx - avx) * nx + (bvz - avz) * nz;
+      if (rel < 0) {
+        const jimp = -(1 + 0.3) * rel / (1 / a.mass + 1 / b.mass);
+        setVel(a, avx - jimp / a.mass * nx, avz - jimp / a.mass * nz);
+        setVel(b, bvx + jimp / b.mass * nx, bvz + jimp / b.mass * nz);
+        // 측면 접촉 시 회전
+        a.r += (Math.random() - 0.5) * Math.min(1.2, -rel * 0.05); b.r += (Math.random() - 0.5) * Math.min(1.2, -rel * 0.05);
+        const k = Math.min(1, -rel / 15);
+        a.collision = Math.max(a.collision, k); b.collision = Math.max(b.collision, k);
+        if (onHit) onHit(a, b, k);
+      }
+    }
   }
 }

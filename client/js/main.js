@@ -14,6 +14,7 @@ import { Input } from './input.js';
 import { Net } from './net.js';
 import { Events } from './race.js';
 import { UI } from './ui.js';
+import { Story } from './storyMode.js';
 
 const $ = s => document.querySelector(s);
 const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
@@ -81,7 +82,10 @@ class Game {
     this.paused = false; this.camMode = 'chase'; this.dayCycle = false;
     this.remotes = new Map(); this.auctions = [];
     this.net = new Net(); this.audio = new AudioSys(); this.input = new Input();
+    this.handlers = {};
   }
+  on(t, f) { (this.handlers[t] = this.handlers[t] || []).push(f); }
+  emit(t, d) { (this.handlers[t] || []).forEach(f => { try { f(d); } catch (e) { console.error(e); } }); }
 
   async boot() {
     const canvas = $('#game');
@@ -99,7 +103,7 @@ class Game {
     // 포스트 프로세싱
     this.composer = new EffectComposer(r);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.35, 0.5, 0.92);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.22, 0.35, 0.95);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.bloom.enabled = this.quality === 'high';
@@ -144,8 +148,10 @@ class Game {
     this.input.bindTouch(document.body);
     this.ui.updateProfileChip();
     this.net.on('profileChanged', () => this.ui.updateProfileChip());
+    this.story = new Story(this);
     this.last = performance.now();
     this.loop();
+    setTimeout(() => this.story.begin(), 800);
   }
 
   titleLoop() {
@@ -261,6 +267,7 @@ class Game {
     if (res.levelUp) {
       const tier = E.tierFor(res.level), prevTier = E.tierFor(res.level - res.spins);
       this.ui.popup(`레벨 업! Lv.${res.level}`, `휠스핀 +${res.spins}`, '#2ee6c8'); this.audio.chime();
+      this.emit('level', { level: res.level });
       if (tier.key !== prevTier.key) {
         this.ui.popup(`${tier.name} 등급 승급!`, tier.key === 'gold' ? '🏅 금색 배지 획득! 최고의 드라이버!' : `${tier.name} 배지를 획득했습니다`, tier.color);
         $('#promo').innerHTML = `<div class="badge huge ${tier.key}"></div><h1>${tier.name} 등급 승급!</h1><p>${tier.key === 'gold' ? '금색 배지를 획득했습니다! 축하합니다!' : '다음 목표: ' + (E.TIERS.find(t => t.min > res.level) || tier).name}</p>`;
@@ -330,11 +337,11 @@ class Game {
       this.skills.update(dt, v);
       if (this.skills.pending > 6000 || (this.skills.pending > 0 && (this.pendT = (this.pendT || 0) + dt) > 25)) {
         const s = this.skills.pending; this.skills.pending = 0; this.pendT = 0;
-        this.reward({ type: 'skill', xp: s / 12, credits: s / 6, drift: s }, false);
+        this.reward({ type: 'skill', xp: s / 6, credits: s / 2, drift: s }, false);
       }
       // 주행 거리 보상
       this.distAcc = (this.distAcc || 0) + v.speed * dt;
-      if (this.distAcc > 2000) { this.distAcc = 0; this.reward({ type: 'drive', xp: 120, credits: 300, distance: 2 }, false); }
+      if (this.distAcc > 2000) { this.distAcc = 0; this.reward({ type: 'drive', xp: 300, credits: 2500, distance: 2 }, false); this.ui.popup('주행 보너스', '+2,500 CR · 2km 주행', '#2ee68a'); }
       this.events.update(dt);
       if (v.collision > 0.15 && (this.lastImpact || 0) < now() - 250) { this.audio.impact(v.collision); this.lastImpact = now(); }
     }
@@ -404,6 +411,7 @@ class Game {
 
   handleEvent(ev) {
     const ui = this.ui;
+    if (this.dialogOpen) return;
     if (ev === 'menu') { if (ui.mapOpen) ui.toggleMap(false); else if (ui.menuOpen) ui.closeMenu(); else ui.openMenu(); return; }
     if (ev === 'map') { ui.toggleMap(); return; }
     if (ev === 'chat') { $('#chat').classList.remove('collapsed'); setTimeout(() => $('#chat-input').focus(), 30); return; }

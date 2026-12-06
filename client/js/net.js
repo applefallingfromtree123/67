@@ -83,6 +83,7 @@ export class Net {
       case 'select': r = E.actSelect(p, a.uid); break;
       case 'reward': r = E.actReward(p, a.r); break;
       case 'wheelspin': r = E.actWheelspin(p); break;
+      case 'story': r = E.actStory(p, a.ch | 0); break;
       case 'rename': p.name = String(a.name).slice(0, 16); r = { ok: true }; break;
       default: r = { ok: false, err: '?' };
     }

@@ -107,12 +107,28 @@ export class UI {
     $('#prompt-text').innerHTML = `<b>${esc(m.title)}</b><br><small>${esc(m.sub)}</small>`;
   }
   setRaceHud(h) {
-    const el = $('#racehud');
-    if (!h) { el.classList.add('hidden'); return; }
+    const el = $('#racehud'), tw = $('#tower');
+    if (!h) { el.classList.add('hidden'); tw.classList.add('hidden'); return; }
     el.classList.remove('hidden');
+    const extra = `<div class="rh-x">🛞 타이어 ${h.tire}% ${h.draft ? '<span class="draft">💨 슬립스트림</span>' : ''}${h.penalty ? ` <span class="pen">+${h.penalty}s 페널티</span>` : ''}${h.warnings ? ` <span class="warn">⚠ ${h.warnings}</span>` : ''}</div>`;
+    const warn = h.wrong ? '<div class="rh-warn">⛔ 역주행!</div>' : h.off ? '<div class="rh-warn">코스로 돌아가세요</div>' : '';
     el.innerHTML = h.solo
-      ? `<div class="rh-pos">⏱</div><div><div>랩 <b>${h.lap}/${h.laps}</b></div><div>현재 ${h.lapTime}</div><div>베스트 ${h.best}</div></div>${h.off ? '<div class="rh-warn">코스로 돌아가세요</div>' : ''}`
-      : `<div class="rh-pos">${h.pos}<small>/${h.total}</small></div><div><div>랩 <b>${h.lap}/${h.laps}</b></div><div>총 ${h.time}</div><div>랩 ${h.lapTime} · 베스트 ${h.best}</div></div>${h.off ? '<div class="rh-warn">코스로 돌아가세요</div>' : ''}`;
+      ? `<div class="rh-pos">⏱</div><div><div>랩 <b>${h.lap}/${h.laps}</b></div><div>현재 ${h.lapTime}</div><div>베스트 ${h.best}</div>${extra}</div>${warn}`
+      : `<div class="rh-pos">${h.pos}<small>/${h.total}</small></div><div><div>랩 <b>${h.lap}/${h.laps}</b> · ${h.time}</div><div>랩 ${h.lapTime} · 베스트 ${h.best}</div>${extra}</div>${warn}`;
+    if (h.tower) {
+      tw.classList.remove('hidden');
+      tw.innerHTML = h.tower.map(x => `<div class="${x.me ? 'me' : ''} ${x.rival ? 'rv' : ''}"><span>${x.pos}</span><b>${esc(x.name)}</b><em>${x.gap}</em></div>`).join('');
+    } else tw.classList.add('hidden');
+  }
+  startLights(n) {
+    const el = $('#lights');
+    if (n < 0) { el.classList.add('hidden'); return; }
+    el.classList.remove('hidden');
+    el.innerHTML = [0, 1, 2, 3, 4].map(i => `<i class="${i < n ? 'on' : ''}"></i>`).join('');
+  }
+  sectorFlash(text, col) {
+    const el = $('#sector'); el.textContent = text; el.style.borderColor = col; el.style.color = col;
+    el.classList.remove('hidden'); clearTimeout(this.secT); this.secT = setTimeout(() => el.classList.add('hidden'), 2500);
   }
   setEventHud(html) { const el = $('#eventhud'); el.innerHTML = html; el.classList.toggle('hidden', !html); }
   showCountdown() { $('#countdown').classList.remove('hidden'); }
@@ -123,8 +139,10 @@ export class UI {
     $('#results-body').innerHTML = `
       <h2>${esc(r.title)} <small>${r.kind === 'race' ? '레이스 결과' : '타임어택 결과'}</small></h2>
       ${r.kind === 'race' ? `<div class="res-pos">${r.pos}${['st', 'nd', 'rd'][r.pos - 1] || 'th'}</div>` : `<div class="res-pos">${r.best}</div>`}
-      <table class="res">${r.results.map((x, i) => `<tr class="${x.me ? 'me' : ''}"><td>${i + 1}</td><td>${esc(x.name)}</td><td>${esc(x.car.name)}</td><td>${x.time ? r.fmt(x.time) : 'DNF'}</td></tr>`).join('')}</table>
+      <table class="res">${r.results.map((x, i) => `<tr class="${x.me ? 'me' : ''}"><td>${i + 1}</td><td>${esc(x.name)}</td><td>${esc(x.car.name)}</td><td>${x.time ? r.fmt(x.total ?? x.time) : 'DNF'}</td></tr>`).join('')}</table>
       <div class="res-laps">랩 타임: ${r.lapTimes.join(' · ')}</div>
+      ${r.penalty ? `<div class="res-laps" style="color:#ff6b6b">페널티 +${r.penalty}초 반영됨</div>` : ''}
+      ${r.rival ? `<div class="res-rival ${r.rivalBeaten ? 'win' : 'lose'}">${r.rivalBeaten ? '⚔ 라이벌 레온 크로스 격파!' : '⚔ 레온 크로스에게 패배... 다시 도전하세요'}</div>` : ''}
       <div class="res-reward">+${r.xp.toLocaleString()} XP · +${cr(r.credits)}</div>`;
   }
 
@@ -181,7 +199,7 @@ export class UI {
     this.g.paused = this.mapOpen; this.g.onMenu(false);
   }
   renderMenu() {
-    const tabs = [['garage', '🏠 차고'], ['dealer', '🚗 딜러'], ['auction', '🔨 경매장'], ['upgrade', '🔧 업그레이드'], ['tune', '⚙️ 튜닝'], ['paint', '🎨 도색'], ['events', '🏁 이벤트'], ['spin', '🎡 휠스핀'], ['profile', '🏅 프로필'], ['ranking', '🏆 랭킹'], ['settings', '⚙ 설정']];
+    const tabs = [['story', '📖 스토리'], ['garage', '🏠 차고'], ['dealer', '🚗 딜러'], ['auction', '🔨 경매장'], ['upgrade', '🔧 업그레이드'], ['tune', '⚙️ 튜닝'], ['paint', '🎨 도색'], ['events', '🏁 이벤트'], ['spin', '🎡 휠스핀'], ['profile', '🏅 프로필'], ['ranking', '🏆 랭킹'], ['settings', '⚙ 설정']];
     $('#menu-tabs').innerHTML = tabs.map(([k, n]) => `<button class="${k === this.tab ? 'act' : ''}" data-tab="${k}">${n}</button>`).join('') + `<button class="close" id="menu-close">✕ 닫기</button>`;
     $('#menu-tabs').querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { this.tab = b.dataset.tab; this.g.restorePreview(); this.renderMenu(); });
     $('#menu-close').onclick = () => this.closeMenu();
@@ -192,6 +210,11 @@ export class UI {
   async act(a, okMsg) {
     const r = await this.g.net.act(a);
     if (!r.ok) this.popup('실패', r.err || '오류', '#ff5050'); else if (okMsg) this.popup(okMsg, '', '#2ee68a');
+    if (r.ok) {
+      if (a.type === 'upgrade' && r.cost > 0) this.g.emit('upgrade', a);
+      if (a.type === 'paint') this.g.emit('paint', a);
+      if (a.type === 'buy') this.g.emit('buy', a);
+    }
     this.updateProfileChip();
     return r;
   }
@@ -201,6 +224,8 @@ export class UI {
     return `<div class="pi">${clsBadge(s.cls)} <b>${s.pi}</b> <small>${Math.round(s.power)}hp · ${Math.round(s.weight)}kg · 최고 ${Math.round(s.topSpeed)}km/h</small></div>
       ${bar('가속', s.accel)}${bar('최고속도', s.speedRating)}${bar('핸들링', s.handlingRating)}${bar('제동', s.brakingRating)}`;
   }
+
+  tab_story(el) { this.g.story.renderTab(el); }
 
   tab_garage(el) {
     const p = this.g.net.profile;
@@ -400,13 +425,17 @@ export class UI {
 
   tab_events(el) {
     const p = this.g.net.profile;
-    el.innerHTML = `<h2>이벤트 <small>서킷 10개 · 드리프트 존 · 스피드 트랩</small></h2><div class="evl">${CIRCUITS.map(c => {
+    const diff = +(localStorage.getItem('rw_diff') ?? 1);
+    el.innerHTML = `<h2>이벤트 <small>서킷 10개 · 드리프트 존 · 스피드 트랩</small></h2>
+    <div class="tn"><label>AI 난이도 (높을수록 보상 증가)</label><div class="btns diff">${['쉬움 x0.8', '보통 x1.0', '어려움 x1.35', '프로 x1.7'].map((t, i) => `<button class="${i === diff ? 'pri' : ''}" data-diff="${i}">${t}</button>`).join('')}</div></div>
+    <div class="evl">${CIRCUITS.map(c => {
       const r = this.g.world.roads.find(x => x.id === c.id);
       const won = p.stats.circuitsWon[c.id] || 0; const ta = +localStorage.getItem('rw_ta_' + c.id);
       return `<div class="ev"><div><b>🏁 ${esc(c.name)}</b><small>${esc(c.desc)} · ${(r.len / 1000).toFixed(2)}km · ${c.laps}랩 ${won ? `· 🏆${won}승` : ''} ${ta ? `· TA ${fmtTime(ta)}` : ''}</small></div>
         <div class="btns"><button class="pri" data-race="${c.id}">레이스</button><button data-ta="${c.id}">타임어택</button><button data-go="${c.id}">이동</button></div></div>`;
     }).join('')}</div>
     <h3>기록</h3><div class="evl">${Object.entries(this.g.events.speedBest).map(([k, v]) => `<div class="ev"><b>📸 ${esc(k)}</b> ${v} km/h</div>`).join('')}${Object.entries(this.g.events.driftBest).map(([k, v]) => `<div class="ev"><b>🌀 ${esc(k)}</b> ${v.toLocaleString()} 점</div>`).join('')}</div>`;
+    el.querySelectorAll('[data-diff]').forEach(b => b.onclick = () => { localStorage.setItem('rw_diff', b.dataset.diff); this.renderMenu(); });
     const mk = (id, kind) => this.g.events.markers.find(m => m.kind === kind && m.data.circuit && m.data.circuit.id === id);
     el.querySelectorAll('[data-race]').forEach(b => b.onclick = () => { this.closeMenu(); this.g.events.start(mk(b.dataset.race, 'race')); });
     el.querySelectorAll('[data-ta]').forEach(b => b.onclick = () => { this.closeMenu(); this.g.events.start(mk(b.dataset.ta, 'timeattack')); });
