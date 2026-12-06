@@ -173,6 +173,22 @@ export class World {
     if (gx < 0 || gz < 0 || gx > N || gz > N) return 1e9;
     return this.roadD[gz * (N + 1) + gx];
   }
+  // (x,z)가 도로 노면(+margin) 위인지. 자기 도로의 인접 구간(ownIdx 주변)은 제외
+  onRoadSurface(x, z, ownRoad = -1, ownIdx = -1, margin = 0) {
+    const cx = (x / 50) | 0, cz = (z / 50) | 0;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const list = this.roadGrid.get((cx + dx) + ',' + (cz + dz)); if (!list) continue;
+      for (const [ri, i] of list) {
+        const r = this.roads[ri];
+        if (ri === ownRoad) { const n = r.pts.length; let di = Math.abs(i - ownIdx); if (r.closed) di = Math.min(di, n - di); if (di < 12) continue; }
+        const p = r.pts[i];
+        const ex = x - p.x, ez = z - p.z;
+        if (Math.abs(ex * p.dx + ez * p.dz) > 3) continue;
+        if (Math.abs(ex * p.dz - ez * p.dx) < r.width / 2 + margin) return true;
+      }
+    }
+    return false;
+  }
   surfaceAt(x, z) { // 0 = 아스팔트, 1 = 흙/잔디, 2 = 물
     const y = this.heightAt(x, z);
     if (y < SEA - 0.4) return 2;
@@ -537,13 +553,14 @@ export class World {
     }
     // 가로등 (시내/고속도로)
     const lampPos = [];
-    for (const r of this.roads) {
+    for (const [ri, r] of this.roads.entries()) {
       if (r.kind === 'circuit' && r.id !== 'city') continue;
       const step = r.kind === 'street' || r.id === 'city' ? 10 : 18;
       for (let i = 0; i < r.pts.length; i += step) {
         const p = r.pts[i]; const nx = p.dz, nz = -p.dx, o = r.width / 2 + 1.2;
         const s = (i / step) % 2 ? 1 : -1;
         const x = p.x + nx * o * s, z = p.z + nz * o * s;
+        if (this.onRoadSurface(x, z, ri, i, 2.5)) continue; // 교차로 등 다른 도로 위면 생략
         lampPos.push([x, this.heightAt(x, z), z, Math.atan2(-nx * s, -nz * s)]);
       }
     }
